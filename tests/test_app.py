@@ -98,6 +98,9 @@ class FakeS3:
     def generate_presigned_url(self, _op, Params, ExpiresIn):
         return f"https://s3.example.test/{Params['Bucket']}/{Params['Key']}?expires={ExpiresIn}"
 
+    def head_bucket(self, Bucket):
+        return {"ResponseMetadata": {"HTTPStatusCode": 200}, "Bucket": Bucket}
+
 
 class FakeResult:
     def __init__(self, rows=None, rowcount=0):
@@ -132,6 +135,9 @@ class FakeConn:
         norm = " ".join(sql.split())
         now = datetime.now(timezone.utc)
 
+        if norm == "SELECT 1":
+            return FakeResult([(1,)])
+
         if norm.startswith("INSERT INTO uploaded_files"):
             fid, filename, size, pages, s3_key, ttl = params
             self.state.uploaded[fid] = {
@@ -144,21 +150,29 @@ class FakeConn:
             }
             return FakeResult(rowcount=1)
 
-        if norm.startswith("SELECT id, page_count FROM merged_files WHERE source_hash=%s AND expires_at > NOW()"):
+        if norm.startswith("SELECT id, page_count, GREATEST("):
             sh = params[0]
             for row in self.state.merged.values():
                 if row["source_hash"] == sh and row["expires_at"] > now:
-                    return FakeResult([(row["id"], row["page_count"])])
+                    remaining = max(0, int((row["expires_at"] - now).total_seconds()))
+                    return FakeResult([(row["id"], row["page_count"], remaining)])
             return FakeResult([])
 
-        if norm.startswith("SELECT id::text, file_size, s3_key FROM uploaded_files WHERE id = ANY"):
+        if norm.startswith("SELECT id::text, file_size, page_count, s3_key FROM uploaded_files WHERE id = ANY"):
             wanted = set(params[0])
             rows = [
-                (r["id"], r["file_size"], r["s3_key"])
+                (r["id"], r["file_size"], r["page_count"], r["s3_key"])
                 for r in self.state.uploaded.values()
                 if r["id"] in wanted and r["expires_at"] > now
             ]
             return FakeResult(rows)
+
+        if norm.startswith("DELETE FROM merged_files WHERE id=%s RETURNING s3_key"):
+            mid = params[0]
+            row = self.state.merged.pop(mid, None)
+            if row:
+                return FakeResult([(row["s3_key"],)], rowcount=1)
+            return FakeResult([])
 
         if norm.startswith("DELETE FROM merged_files WHERE source_hash=%s AND expires_at <= NOW() RETURNING s3_key"):
             sh = params[0]

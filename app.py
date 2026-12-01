@@ -49,11 +49,14 @@ MAX_UPLOAD_BYTES = 4 * 1024 * 1024  # per-file cap (Vercel body limit is 4.5MB)
 MAX_REQUEST_BYTES = int(4.4 * 1024 * 1024)  # hard cap incl. multipart overhead
 MAX_FILES_PER_MERGE = 10
 MAX_MERGE_TOTAL_BYTES = 25 * 1024 * 1024
+MAX_PAGES_PER_FILE = 500
+MAX_MERGE_TOTAL_PAGES = 1000
 MIN_FILES_PER_MERGE = 2
 
 UPLOAD_TTL_SECONDS = 60 * 60  # staged uploads live 1 hour
 MERGED_TTL_SECONDS = 60 * 60  # merged files live 1 hour
 CACHE_TTL_SECONDS = 15 * 60  # Layerbase merge cache + download token
+MIN_REUSE_TTL_SECONDS = 60  # re-merge if existing DB row has <60s left
 PRESIGNED_URL_TTL_SECONDS = 5 * 60  # S3 presigned download URL lifetime
 
 RATE_LIMITS = {  # (max requests, window seconds) per IP
@@ -174,15 +177,15 @@ def run_cleanup():
     with db() as conn:
         up_rows = conn.execute("SELECT id, s3_key FROM uploaded_files WHERE expires_at < NOW()").fetchall()
         mg_rows = conn.execute("SELECT id, s3_key FROM merged_files WHERE expires_at < NOW()").fetchall()
-        s3_delete_keys([r[1] for r in up_rows] + [r[1] for r in mg_rows])
+        failed_keys = s3_delete_keys([r[1] for r in up_rows] + [r[1] for r in mg_rows])
+        up_del_ids = [r[0] for r in up_rows if r[1] not in failed_keys]
+        mg_del_ids = [r[0] for r in mg_rows if r[1] not in failed_keys]
         a = 0
-        if up_rows:
-            a = conn.execute(
-                "DELETE FROM uploaded_files WHERE id = ANY(%s::uuid[])", ([r[0] for r in up_rows],)
-            ).rowcount
+        if up_del_ids:
+            a = conn.execute("DELETE FROM uploaded_files WHERE id = ANY(%s::uuid[])", (up_del_ids,)).rowcount
         b = 0
-        if mg_rows:
-            b = conn.execute("DELETE FROM merged_files WHERE id = ANY(%s::uuid[])", ([r[0] for r in mg_rows],)).rowcount
+        if mg_del_ids:
+            b = conn.execute("DELETE FROM merged_files WHERE id = ANY(%s::uuid[])", (mg_del_ids,)).rowcount
     return {"uploaded_files_deleted": a, "merged_files_deleted": b}
 
 
@@ -244,11 +247,26 @@ def s3_get_bytes(key):
 def s3_delete_keys(keys):
     unique_keys = [k for k in dict.fromkeys(keys) if k]
     if not unique_keys:
-        return
+        return set()
     client = s3()
+    failed = set()
     for i in range(0, len(unique_keys), 1000):
         batch = [{"Key": k} for k in unique_keys[i : i + 1000]]
-        client.delete_objects(Bucket=AWS_BUCKET, Delete={"Objects": batch, "Quiet": True})
+        resp = client.delete_objects(Bucket=AWS_BUCKET, Delete={"Objects": batch, "Quiet": True}) or {}
+        batch_errors = [
+            err for err in resp.get("Errors", []) if err.get("Code") not in ("NoSuchKey", "404", "NotFound")
+        ]
+        if batch_errors:
+            for err in batch_errors:
+                if err.get("Key"):
+                    failed.add(err["Key"])
+            emit(
+                request_id=getattr(g, "request_id", None),
+                level="warn",
+                msg="s3 delete_objects partial failure",
+                errors=batch_errors,
+            )
+    return failed
 
 
 def s3_presigned_download_url(key, download_name, expires_in=PRESIGNED_URL_TTL_SECONDS):
@@ -314,9 +332,9 @@ def rate_limit(bucket):
         raise ApiError(429, "Too many requests. Please wait a moment.", {"Retry-After": str(retry)})
 
 
-def new_download_token(merged_id):
+def new_download_token(merged_id, ttl=CACHE_TTL_SECONDS):
     token = secrets.token_urlsafe(32)
-    cache().setex(f"dl:{token}", CACHE_TTL_SECONDS, merged_id)
+    cache().setex(f"dl:{token}", ttl, merged_id)
     return token
 
 
@@ -344,6 +362,8 @@ def validate_pdf(data):
         raise ApiError(400, "PDF is corrupt or unreadable.")
     if pages < 1:
         raise ApiError(400, "PDF has no pages.")
+    if pages > MAX_PAGES_PER_FILE:
+        raise ApiError(413, f"Each PDF must have {MAX_PAGES_PER_FILE} pages or fewer.")
     return pages
 
 
@@ -361,7 +381,36 @@ def index():
 
 @app.get("/healthz")
 def healthz():
-    return jsonify({"ok": True})
+    deep = request.args.get("deep", "").lower() in ("1", "true", "yes")
+    if not deep:
+        return jsonify({"ok": True})
+
+    checks = {}
+    try:
+        with db() as conn:
+            conn.execute("SELECT 1")
+        checks["postgres"] = "ok"
+    except Exception as e:
+        emit(request_id=g.request_id, level="warn", msg="healthz postgres failed", error=repr(e))
+        checks["postgres"] = "error"
+
+    try:
+        checks["redis"] = "ok" if cache().ping() else "error"
+    except Exception as e:
+        emit(request_id=g.request_id, level="warn", msg="healthz redis failed", error=repr(e))
+        checks["redis"] = "error"
+
+    try:
+        if not all([AWS_ENDPOINT_URL_S3, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_BUCKET]):
+            raise ApiError(503, "S3 storage is not configured.")
+        s3().head_bucket(Bucket=AWS_BUCKET)
+        checks["s3"] = "ok"
+    except Exception as e:
+        emit(request_id=g.request_id, level="warn", msg="healthz s3 failed", error=repr(e))
+        checks["s3"] = "error"
+
+    all_ok = all(status == "ok" for status in checks.values())
+    return jsonify({"ok": all_ok, "checks": checks}), (200 if all_ok else 503)
 
 
 @app.post("/api/upload")
@@ -420,19 +469,28 @@ def merge():
         raise ApiError(400, f"Provide between {MIN_FILES_PER_MERGE} and {MAX_FILES_PER_MERGE} files.")
 
     source_hash = hashlib.sha256(",".join(ids).encode()).hexdigest()
-    r = cache()
     cache_key = f"merge:{source_hash}"
+    r = None
+    cached = None
+    try:
+        r = cache()
+        cached = r.get(cache_key)
+    except (redis.RedisError, ApiError) as e:
+        emit(request_id=g.request_id, level="warn", msg="redis cache read failed", error=repr(e))
 
     # 1) Layerbase cache hit -> reuse merged file and its token
-    cached = r.get(cache_key)
     if cached:
         try:
             info = json.loads(cached)
             token = info["token"]
+            ttl_left = CACHE_TTL_SECONDS
+            if "expires_at" in info:
+                ttl_left = max(1, min(CACHE_TTL_SECONDS, int(info["expires_at"] - time.time())))
             if not r.exists(f"dl:{token}"):
-                token = new_download_token(info["merged_file_id"])
+                token = new_download_token(info["merged_file_id"], ttl=ttl_left)
                 info["token"] = token
-                r.setex(cache_key, CACHE_TTL_SECONDS, json.dumps(info))
+                info["expires_at"] = int(time.time()) + ttl_left
+                r.setex(cache_key, ttl_left, json.dumps(info))
             g.cache_hit = True
             return jsonify(
                 {
@@ -440,39 +498,70 @@ def merge():
                     "download_url": download_url(token),
                     "pages": info.get("pages"),
                     "cached": True,
-                    "expires_in": CACHE_TTL_SECONDS,
+                    "expires_in": ttl_left,
                 }
             )
         except (ValueError, KeyError):
-            r.delete(cache_key)
+            try:
+                r.delete(cache_key)
+            except (redis.RedisError, ApiError):
+                pass
+        except (redis.RedisError, ApiError) as e:
+            emit(request_id=g.request_id, level="warn", msg="redis cache refresh failed", error=repr(e))
 
     g.cache_hit = False
 
     merged_id = None
     pages = None
+    ttl = CACHE_TTL_SECONDS
     keys = {}
     with db() as conn:
         # 2) Neon-level dedupe (survives Layerbase TTL expiry)
         row = conn.execute(
-            "SELECT id, page_count FROM merged_files WHERE source_hash=%s AND expires_at > NOW()",
+            "SELECT id, page_count, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int) "
+            "FROM merged_files WHERE source_hash=%s AND expires_at > NOW()",
             (source_hash,),
         ).fetchone()
-        if row:
+        if row and row[2] >= MIN_REUSE_TTL_SECONDS:
             merged_id, pages = str(row[0]), row[1]
+            ttl = min(CACHE_TTL_SECONDS, int(row[2]))
         else:
-            # Validate presence & total size before downloading blobs from S3
+            # Validate presence, total size, & total pages before downloading blobs from S3
             meta = conn.execute(
-                "SELECT id::text, file_size, s3_key FROM uploaded_files "
+                "SELECT id::text, file_size, page_count, s3_key FROM uploaded_files "
                 "WHERE id = ANY(%s::uuid[]) AND expires_at > NOW()",
                 (list(set(ids)),),
             ).fetchall()
             sizes = {m[0]: m[1] for m in meta}
-            keys = {m[0]: m[2] for m in meta}
+            page_counts = {m[0]: m[2] for m in meta}
+            keys = {m[0]: m[3] for m in meta}
             missing = [i for i in set(ids) if i not in sizes]
             if missing:
-                raise ApiError(404, "Some files were not found or have expired. Please upload them again.")
-            if sum(sizes[i] for i in ids) > MAX_MERGE_TOTAL_BYTES:
-                raise ApiError(413, "Combined size exceeds the 25MB limit.")
+                if row and row[2] > 0:
+                    merged_id, pages = str(row[0]), row[1]
+                    ttl = max(1, min(CACHE_TTL_SECONDS, int(row[2])))
+                else:
+                    raise ApiError(404, "Some files were not found or have expired. Please upload them again.")
+            else:
+                if sum(sizes[i] for i in ids) > MAX_MERGE_TOTAL_BYTES:
+                    raise ApiError(413, "Combined size exceeds the 25MB limit.")
+                if sum(page_counts[i] for i in ids) > MAX_MERGE_TOTAL_PAGES:
+                    raise ApiError(413, f"Combined page count exceeds the {MAX_MERGE_TOTAL_PAGES}-page limit.")
+                if row:
+                    # Near-expired row (< MIN_REUSE_TTL_SECONDS left): clear so fresh merge inserts cleanly
+                    near_exp = conn.execute(
+                        "DELETE FROM merged_files WHERE id=%s RETURNING s3_key", (row[0],)
+                    ).fetchone()
+                    if near_exp:
+                        try:
+                            s3_delete_keys([near_exp[0]])
+                        except Exception as cleanup_err:
+                            emit(
+                                request_id=g.request_id,
+                                level="warn",
+                                msg="near-expired s3 cleanup failed",
+                                error=repr(cleanup_err),
+                            )
 
     if merged_id is None:
         blobs = {}
@@ -543,8 +632,20 @@ def merge():
                 )
             raise
 
-    token = new_download_token(merged_id)
-    r.setex(cache_key, CACHE_TTL_SECONDS, json.dumps({"merged_file_id": merged_id, "token": token, "pages": pages}))
+    token = secrets.token_urlsafe(32)
+    try:
+        if r is None:
+            r = cache()
+        r.setex(f"dl:{token}", ttl, merged_id)
+        payload = {
+            "merged_file_id": merged_id,
+            "token": token,
+            "pages": pages,
+            "expires_at": int(time.time()) + ttl,
+        }
+        r.setex(cache_key, ttl, json.dumps(payload))
+    except (redis.RedisError, ApiError) as e:
+        emit(request_id=g.request_id, level="warn", msg="redis cache write failed", error=repr(e))
     maybe_cleanup()
     return jsonify(
         {
@@ -552,7 +653,7 @@ def merge():
             "download_url": download_url(token),
             "pages": pages,
             "cached": False,
-            "expires_in": CACHE_TTL_SECONDS,
+            "expires_in": ttl,
         }
     )
 
@@ -561,7 +662,11 @@ def merge():
 def download(token):
     rate_limit("download")
     ensure_schema()
-    merged_id = cache().get(f"dl:{token}")
+    try:
+        merged_id = cache().get(f"dl:{token}")
+    except redis.RedisError as e:
+        emit(request_id=g.request_id, level="warn", msg="redis download lookup failed", error=repr(e))
+        raise ApiError(503, "Download cache is temporarily unavailable. Please try again.")
     if not merged_id:
         raise ApiError(410, "This download link has expired. Merge your files again.")
 
