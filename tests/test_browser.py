@@ -319,3 +319,92 @@ def test_retry_drag_reorder_dropzone_and_25mb_summary(live_url):
             await browser.close()
 
     asyncio.run(_run())
+
+
+@pytest.mark.browser
+def test_issue70_preview_select_reorder_and_merge(live_url):
+    from playwright.async_api import async_playwright
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+
+            counter = {"n": 0}
+            merged_payload = {}
+
+            async def handle_upload(route):
+                counter["n"] += 1
+                n = counter["n"]
+                pages = 4 if n == 1 else 3
+                await route.fulfill(
+                    status=201,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "file_id": f"00000000-0000-4000-8000-00000000000{n}",
+                            "filename": f"doc{n}.pdf",
+                            "pages": pages,
+                            "expires_in": 3600,
+                        }
+                    ),
+                )
+
+            async def handle_merge(route):
+                merged_payload.update(route.request.post_data_json)
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "download_token": "tokpages",
+                            "download_url": "/api/download/tokpages",
+                            "pages": 5,
+                            "cached": False,
+                            "expires_in": 900,
+                        }
+                    ),
+                )
+
+            await page.route("**/api/upload", handle_upload)
+            await page.route("**/api/merge", handle_merge)
+            await page.goto(live_url)
+
+            await page.set_input_files("#picker", [make_file_payload("alpha.pdf"), make_file_payload("beta.pdf")])
+            await page.locator(".item.done").nth(1).wait_for(timeout=5000)
+
+            # Open Preview modal for alpha.pdf (4 pages)
+            await page.locator('button[aria-label="Preview and select pages for alpha.pdf"]').click()
+            await page.locator("#preview-modal").wait_for(state="visible", timeout=3000)
+            assert await page.locator("#preview-grid .page-card.selected").count() == 4
+
+            # Deselect page 2, move page 4 earlier -> order [1, 4, 3]
+            await page.locator('input[aria-label="Select page 2"]').uncheck()
+            assert "3 of 4 pages selected" in await page.locator("#preview-subtitle").inner_text()
+            await page.locator('button[aria-label="Move page 4 earlier"]').click()
+            assert await page.locator("#page-range").input_value() == "1, 4, 3"
+
+            # Invalid range shows error, then valid range "4, 1" applies
+            await page.locator("#page-range").fill("99")
+            await page.locator("#apply-range").click()
+            await page.locator("#range-error").wait_for(state="visible", timeout=2000)
+
+            await page.locator("#page-range").fill("4, 1")
+            await page.locator("#apply-range").click()
+            assert await page.locator("#range-error").is_hidden()
+            assert "2 of 4 pages selected" in await page.locator("#preview-subtitle").inner_text()
+
+            await page.locator("#preview-close").click()
+            assert await page.locator("#preview-modal").is_hidden()
+            assert "5 selected pages" in await page.locator("#summary").inner_text()
+
+            # Merge sends structured files payload with chosen page order
+            await page.locator("#merge").click()
+            await page.locator("#download").wait_for(state="visible", timeout=3000)
+            assert merged_payload["files"] == [
+                {"file_id": "00000000-0000-4000-8000-000000000001", "pages": [4, 1]},
+                {"file_id": "00000000-0000-4000-8000-000000000002", "pages": [1, 2, 3]},
+            ]
+            await browser.close()
+
+    asyncio.run(_run())

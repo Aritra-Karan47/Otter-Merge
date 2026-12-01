@@ -454,21 +454,57 @@ def upload():
     return jsonify({"file_id": file_id, "filename": filename, "pages": pages, "expires_in": UPLOAD_TTL_SECONDS}), 201
 
 
+def _parse_merge_request(body):
+    """Return (entries, source_hash, is_structured) where entries is [(uuid, pages_or_None)]."""
+    if "files" in body:
+        raw = body.get("files")
+        if not isinstance(raw, list) or not (1 <= len(raw) <= MAX_FILES_PER_MERGE):
+            raise ApiError(400, f"'files' must be a list of 1 to {MAX_FILES_PER_MERGE} file entries.")
+        entries = []
+        total_sel = 0
+        for item in raw:
+            if not isinstance(item, dict):
+                raise ApiError(400, "Each entry in 'files' must be an object.")
+            fid = item.get("file_id")
+            if not isinstance(fid, str) or not UUID_RE.match(fid):
+                raise ApiError(400, "Each file entry must include a valid UUID 'file_id'.")
+            fid = str(uuid.UUID(fid))
+            pages = item.get("pages")
+            if pages is not None:
+                if (
+                    not isinstance(pages, list)
+                    or not pages
+                    or not all(isinstance(p, int) and not isinstance(p, bool) and p >= 1 for p in pages)
+                ):
+                    raise ApiError(400, "'pages' must be a non-empty list of positive integers.")
+                total_sel += len(pages)
+                if total_sel > MAX_MERGE_TOTAL_PAGES:
+                    raise ApiError(413, f"Combined page count exceeds the {MAX_MERGE_TOTAL_PAGES}-page limit.")
+            entries.append((fid, pages))
+        spec = json.dumps([[fid, pages] for fid, pages in entries], separators=(",", ":"))
+        source_hash = hashlib.sha256(f"v2:{spec}".encode()).hexdigest()
+        return entries, source_hash, True
+
+    ids = body.get("file_ids")
+    if not isinstance(ids, list) or not all(isinstance(i, str) and UUID_RE.match(i) for i in ids):
+        raise ApiError(400, "'file_ids' must be a list of UUID strings.")
+    ids = [str(uuid.UUID(i)) for i in ids]  # normalise for stable hashing
+    if not (MIN_FILES_PER_MERGE <= len(ids) <= MAX_FILES_PER_MERGE):
+        raise ApiError(400, f"Provide between {MIN_FILES_PER_MERGE} and {MAX_FILES_PER_MERGE} files.")
+    entries = [(fid, None) for fid in ids]
+    source_hash = hashlib.sha256(",".join(ids).encode()).hexdigest()
+    return entries, source_hash, False
+
+
 @app.post("/api/merge")
 def merge():
     rate_limit("merge")
     ensure_schema()
 
     body = request.get_json(silent=True) or {}
-    ids = body.get("file_ids")
-    if not isinstance(ids, list) or not all(isinstance(i, str) and UUID_RE.match(i) for i in ids):
-        raise ApiError(400, "'file_ids' must be a list of UUID strings.")
-    ids = [str(uuid.UUID(i)) for i in ids]  # normalise for stable hashing
+    entries, source_hash, is_structured = _parse_merge_request(body)
+    ids = [fid for fid, _ in entries]
     g.file_count = len(ids)
-    if not (MIN_FILES_PER_MERGE <= len(ids) <= MAX_FILES_PER_MERGE):
-        raise ApiError(400, f"Provide between {MIN_FILES_PER_MERGE} and {MAX_FILES_PER_MERGE} files.")
-
-    source_hash = hashlib.sha256(",".join(ids).encode()).hexdigest()
     cache_key = f"merge:{source_hash}"
     r = None
     cached = None
@@ -515,6 +551,7 @@ def merge():
     pages = None
     ttl = CACHE_TTL_SECONDS
     keys = {}
+    resolved_entries = []
     with db() as conn:
         # 2) Neon-level dedupe (survives Layerbase TTL expiry)
         row = conn.execute(
@@ -526,16 +563,17 @@ def merge():
             merged_id, pages = str(row[0]), row[1]
             ttl = min(CACHE_TTL_SECONDS, int(row[2]))
         else:
-            # Validate presence, total size, & total pages before downloading blobs from S3
+            # Validate presence, total size, & selected pages before downloading blobs from S3
+            unique_ids = list(set(ids))
             meta = conn.execute(
                 "SELECT id::text, file_size, page_count, s3_key FROM uploaded_files "
                 "WHERE id = ANY(%s::uuid[]) AND expires_at > NOW()",
-                (list(set(ids)),),
+                (unique_ids,),
             ).fetchall()
             sizes = {m[0]: m[1] for m in meta}
             page_counts = {m[0]: m[2] for m in meta}
             keys = {m[0]: m[3] for m in meta}
-            missing = [i for i in set(ids) if i not in sizes]
+            missing = [i for i in unique_ids if i not in sizes]
             if missing:
                 if row and row[2] > 0:
                     merged_id, pages = str(row[0]), row[1]
@@ -543,9 +581,22 @@ def merge():
                 else:
                     raise ApiError(404, "Some files were not found or have expired. Please upload them again.")
             else:
-                if sum(sizes[i] for i in ids) > MAX_MERGE_TOTAL_BYTES:
+                size_ids = unique_ids if is_structured else ids
+                if sum(sizes[i] for i in size_ids) > MAX_MERGE_TOTAL_BYTES:
                     raise ApiError(413, "Combined size exceeds the 25MB limit.")
-                if sum(page_counts[i] for i in ids) > MAX_MERGE_TOTAL_PAGES:
+                total_selected_pages = 0
+                for uid, sel_pages in entries:
+                    max_p = page_counts[uid]
+                    if sel_pages is None:
+                        eff = list(range(1, max_p + 1))
+                    else:
+                        bad = next((p for p in sel_pages if p > max_p), None)
+                        if bad is not None:
+                            raise ApiError(400, f"Page {bad} is out of range (PDF has {max_p} pages).")
+                        eff = sel_pages
+                    total_selected_pages += len(eff)
+                    resolved_entries.append((uid, eff))
+                if total_selected_pages > MAX_MERGE_TOTAL_PAGES:
                     raise ApiError(413, f"Combined page count exceeds the {MAX_MERGE_TOTAL_PAGES}-page limit.")
                 if row:
                     # Near-expired row (< MIN_REUSE_TTL_SECONDS left): clear so fresh merge inserts cleanly
@@ -571,14 +622,21 @@ def merge():
                 raise ApiError(404, "Some files were not found or have expired. Please upload them again.")
             blobs[uid] = blob
 
-        # 3) In-memory merge, in the exact requested order
+        # 3) In-memory merge, in the exact requested file & page order
         writer = PdfWriter()
+        readers = {}
         pages = 0
         try:
-            for i in ids:
-                reader = PdfReader(io.BytesIO(blobs[i]), strict=False)
-                pages += len(reader.pages)
-                writer.append(reader)
+            for uid, eff in resolved_entries:
+                reader = readers.get(uid)
+                if reader is None:
+                    reader = PdfReader(io.BytesIO(blobs[uid]), strict=False)
+                    readers[uid] = reader
+                if len(eff) == len(reader.pages) and eff == list(range(1, len(reader.pages) + 1)):
+                    writer.append(reader)
+                else:
+                    writer.append(reader, pages=[p - 1 for p in eff])
+                pages += len(eff)
             out = io.BytesIO()
             writer.write(out)
         except Exception as e:
@@ -587,7 +645,7 @@ def merge():
         finally:
             writer.close()
         merged = out.getvalue()
-        del blobs
+        del blobs, readers
 
         merged_id = str(uuid.uuid4())
         merged_filename = f"merged-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.pdf"
