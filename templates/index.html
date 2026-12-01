@@ -35,8 +35,40 @@
     .item button { width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer; font-size: 1rem; flex-shrink: 0; }
     .item button.reupload { width: auto; padding: 0 10px; font-size: .85rem; font-weight: 600; border-color: rgba(255, 123, 114, 0.6); color: var(--bad); }
     .item button.retry { width: auto; padding: 0 10px; font-size: .85rem; font-weight: 600; border-color: var(--accent); color: var(--accent); }
+    .item button.pages-btn { width: auto; padding: 0 10px; font-size: .85rem; font-weight: 600; border-color: var(--line); color: var(--ink); }
     .item button:hover:not(:disabled) { border-color: var(--accent); background: var(--tint); color: var(--ink); }
     .item button:disabled { opacity: .35; cursor: default; }
+    .modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(1, 1, 1, 0.82); }
+    .modal[hidden] { display: none; }
+    .modal-card { width: 100%; max-width: 720px; max-height: 88vh; display: flex; flex-direction: column; gap: 12px; padding: 18px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .modal-head h2 { margin: 0; font-size: 1.1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .modal-sub { margin: 2px 0 0; font-size: .85rem; color: var(--muted); }
+    .range-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .range-bar input { flex: 1; min-width: 170px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: .9rem; }
+    .range-bar input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .btn-sm { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); font: inherit; font-size: .85rem; font-weight: 600; cursor: pointer; }
+    .btn-sm.primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+    .btn-sm.primary:hover { background: var(--accent-hover); }
+    .btn-sm:hover:not(.primary) { border-color: var(--accent); background: var(--tint); }
+    .range-error { margin: 0; font-size: .85rem; color: var(--bad); }
+    .range-error[hidden] { display: none; }
+    .preview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; overflow-y: auto; padding: 2px; }
+    .page-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; transition: border-color .15s, opacity .15s; }
+    .page-card.selected { border-color: var(--accent); cursor: grab; }
+    .page-card:not(.selected) { opacity: .55; }
+    .page-card.dragging { opacity: .35; }
+    .page-card.drag-over { border-color: var(--accent-hover); background: var(--tint); }
+    .thumb-box { position: relative; height: 150px; display: flex; align-items: center; justify-content: center; background: var(--card); border-radius: 6px; overflow: hidden; }
+    .thumb-box img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+    .thumb-fallback { font-size: .85rem; color: var(--muted); }
+    .order-badge { position: absolute; top: 6px; left: 6px; padding: 1px 6px; border-radius: 6px; background: var(--accent); color: var(--accent-ink); font-size: .75rem; font-weight: 700; }
+    .page-foot { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: .82rem; }
+    .page-foot label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+    .page-moves { display: flex; gap: 4px; }
+    .page-moves button { width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; font-size: .8rem; }
+    .page-moves button:hover:not(:disabled) { border-color: var(--accent); background: var(--tint); }
+    .page-moves button:disabled { opacity: .35; cursor: default; }
     .summary { margin: 10px 0 0; font-size: .88rem; color: var(--muted); }
     .summary.error { color: var(--bad); }
     .summary[hidden] { display: none; }
@@ -91,6 +123,27 @@
     <p id="status" class="status" role="status"><span id="status-text"></span><span id="countdown" aria-live="off"></span></p>
     <a id="download" class="download" hidden>Download merged PDF</a>
   </main>
+
+  <div id="preview-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="preview-title" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <div style="min-width:0">
+          <h2 id="preview-title">Preview pages</h2>
+          <p id="preview-subtitle" class="modal-sub"></p>
+        </div>
+        <button id="preview-close" type="button" class="btn-sm primary">Done</button>
+      </div>
+      <div class="range-bar">
+        <input id="page-range" type="text" aria-label="Page range" placeholder="e.g. 1-3, 5 or 3, 1">
+        <button id="apply-range" type="button" class="btn-sm primary">Apply</button>
+        <button id="select-all-pages" type="button" class="btn-sm">All</button>
+        <button id="clear-pages" type="button" class="btn-sm">None</button>
+        <button id="reverse-pages" type="button" class="btn-sm">Reverse</button>
+      </div>
+      <p id="range-error" class="range-error" role="alert" hidden></p>
+      <div id="preview-grid" class="preview-grid"></div>
+    </div>
+  </div>
   <script>
     (() => {
       const MAX_FILES = 10, MAX_BYTES = 4 * 1024 * 1024, MAX_TOTAL_BYTES = 25 * 1024 * 1024;
@@ -100,10 +153,17 @@
             mergeBtn = $("merge"), clearBtn = $("clear"), statusEl = $("status"),
             statusText = $("status-text"), countdownEl = $("countdown"),
             expiredPrompt = $("expired-prompt"), expiredMsg = $("expired-msg"),
-            reuploadAllBtn = $("reupload-all"), dl = $("download"), drop = $("drop");
+            reuploadAllBtn = $("reupload-all"), dl = $("download"), drop = $("drop"),
+            previewModal = $("preview-modal"), previewTitle = $("preview-title"),
+            previewSubtitle = $("preview-subtitle"), previewClose = $("preview-close"),
+            pageRangeInput = $("page-range"), applyRangeBtn = $("apply-range"),
+            selectAllPagesBtn = $("select-all-pages"), clearPagesBtn = $("clear-pages"),
+            reversePagesBtn = $("reverse-pages"), rangeErrorEl = $("range-error"),
+            previewGrid = $("preview-grid");
 
-      let items = []; // {file, state: queued|uploading|done|error|expired, id, pages, error, progress, retryable, uploadedAt, expiresAt}
+      let items = []; // {file, state, id, pages, selectedPages, error, progress, retryable, uploadedAt, expiresAt, _thumbs}
       let uploading = false, merging = false, currentXhr = null, dragIdx = null;
+      let previewItem = null, pageDragIdx = null, pdfjsPromise = null;
       let downloadExpiresAt = null, ttlTimer = null;
 
       const fmt = (n) => (n < 1024 * 1024 ? (n / 1024).toFixed(0) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB");
@@ -112,10 +172,24 @@
         return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
       };
       const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      const allPageNums = (n) => Array.from({ length: n }, (_, idx) => idx + 1);
+      const isDefaultPages = (it) => {
+        const sel = it.selectedPages;
+        if (!sel || sel.length !== it.pages) return false;
+        return sel.every((p, idx) => p === idx + 1);
+      };
+      const formatPageList = (pages) => {
+        if (!pages || !pages.length) return "none";
+        return pages.join(", ");
+      };
       const fmtItemMeta = (it, now = Date.now()) => {
         if (it.state === "done") {
           const leftMin = Math.max(1, Math.ceil((it.expiresAt - now) / 60000));
-          return `${it.pages} page${it.pages === 1 ? "" : "s"} · ${fmt(it.file.size)} · uploaded ${fmtTime(it.uploadedAt)} (${leftMin}m left)`;
+          const sel = it.selectedPages || allPageNums(it.pages);
+          const pageLabel = isDefaultPages(it)
+            ? `${it.pages} page${it.pages === 1 ? "" : "s"}`
+            : `${sel.length} of ${it.pages} pages (${formatPageList(sel)})`;
+          return `${pageLabel} · ${fmt(it.file.size)} · uploaded ${fmtTime(it.uploadedAt)} (${leftMin}m left)`;
         }
         if (it.state === "expired") return `Expired after 1 hour (uploaded ${fmtTime(it.uploadedAt)}) · Re-upload to include`;
         if (it.state === "uploading") return typeof it.progress === "number" ? `Uploading… ${it.progress}%` : "Uploading…";
@@ -268,7 +342,9 @@
             b.disabled = disabled || merging; b.addEventListener("click", onClick);
             return b;
           };
-          if (it.state === "expired") {
+          if (it.state === "done") {
+            li.appendChild(mk("Pages", `Preview and select pages for ${it.file.name}`, () => openPreview(it), false, "pages-btn"));
+          } else if (it.state === "expired") {
             li.appendChild(mk("Re-upload", `Re-upload ${it.file.name}`, () => requeueItems([it]), false, "reupload"));
           } else if (it.state === "error" && it.retryable) {
             li.appendChild(mk("Retry", `Retry ${it.file.name}`, () => retryItem(it), false, "retry"));
@@ -281,10 +357,15 @@
         const readyItems = items.filter((x) => x.state === "done");
         const ready = readyItems.length;
         const readyBytes = readyItems.reduce((sum, x) => sum + x.file.size, 0);
-        const readyPages = readyItems.reduce((sum, x) => sum + (x.pages || 0), 0);
+        const readyPages = readyItems.reduce((sum, x) => sum + (x.selectedPages ? x.selectedPages.length : (x.pages || 0)), 0);
+        const hasCustomPages = readyItems.some((x) => !isDefaultPages(x));
         const totalBytes = items.reduce((sum, x) => sum + x.file.size, 0);
         const overSizeLimit = readyBytes > MAX_TOTAL_BYTES;
         const expiredCount = items.filter((x) => x.state === "expired").length;
+
+        if (previewItem && (!items.includes(previewItem) || previewItem.state !== "done")) {
+          closePreview();
+        }
 
         summaryEl.hidden = items.length === 0;
         if (items.length > 0) {
@@ -292,7 +373,7 @@
           if (overSizeLimit) {
             summaryEl.textContent = `${ready} ready · ${readyPages} pages · ${fmt(readyBytes)} / 25 MB — Combined size exceeds the 25 MB limit. Remove a file to merge.`;
           } else if (ready > 0) {
-            summaryEl.textContent = `${ready} of ${items.length} ready · ${readyPages} page${readyPages === 1 ? "" : "s"} · ${fmt(readyBytes)} / 25 MB`;
+            summaryEl.textContent = `${ready} of ${items.length} ready · ${readyPages} selected page${readyPages === 1 ? "" : "s"} · ${fmt(readyBytes)} / 25 MB`;
           } else {
             summaryEl.textContent = `${items.length} file${items.length === 1 ? "" : "s"} · ${fmt(totalBytes)} / 25 MB`;
           }
@@ -309,7 +390,7 @@
             : `${expiredCount} uploaded files expired after 1 hour.`;
         }
         reuploadAllBtn.disabled = merging || expiredCount === 0;
-        mergeBtn.disabled = merging || uploading || ready < 2 || overSizeLimit;
+        mergeBtn.disabled = merging || uploading || overSizeLimit || readyPages < 1 || (ready < 2 && !(ready === 1 && hasCustomPages));
         clearBtn.disabled = merging || items.length === 0;
         syncTimer();
       }
@@ -381,6 +462,7 @@
               const ttlMs = Number(data.expires_in) > 0 ? Number(data.expires_in) * 1000 : UPLOAD_TTL_MS;
               it.id = data.file_id;
               it.pages = data.pages;
+              it.selectedPages = allPageNums(data.pages);
               it.uploadedAt = Date.now();
               it.expiresAt = it.uploadedAt + ttlMs;
               it.progress = 100;
@@ -430,23 +512,302 @@
 
       clearBtn.addEventListener("click", () => {
         items = [];
+        closePreview();
         if (currentXhr) currentXhr.abort();
         resetResult(); setStatus(""); render();
+      });
+
+      function parsePageRange(input, maxPages) {
+        const trimmed = (input || "").trim();
+        if (!trimmed) return { error: "Enter page numbers or ranges like 1-3, 5." };
+        const out = [];
+        for (const rawPart of trimmed.split(",")) {
+          const part = rawPart.trim();
+          if (!part) return { error: "Invalid empty segment in page range." };
+          const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+          if (rangeMatch) {
+            const start = Number(rangeMatch[1]), end = Number(rangeMatch[2]);
+            if (start < 1 || end < 1 || start > maxPages || end > maxPages) {
+              return { error: `Pages must be between 1 and ${maxPages}.` };
+            }
+            const step = start <= end ? 1 : -1;
+            for (let p = start; step > 0 ? p <= end : p >= end; p += step) out.push(p);
+          } else if (/^\d+$/.test(part)) {
+            const p = Number(part);
+            if (p < 1 || p > maxPages) return { error: `Pages must be between 1 and ${maxPages}.` };
+            out.push(p);
+          } else {
+            return { error: `Invalid page token "${part}". Use numbers or ranges like 1-3, 5.` };
+          }
+        }
+        return { pages: out };
+      }
+
+      function loadPdfJs() {
+        if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+        if (pdfjsPromise) return pdfjsPromise;
+        pdfjsPromise = new Promise((resolve) => {
+          const s = document.createElement("script");
+          s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+          s.onload = () => {
+            if (window.pdfjsLib) {
+              window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+                "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+              resolve(window.pdfjsLib);
+            } else {
+              resolve(null);
+            }
+          };
+          s.onerror = () => resolve(null);
+          document.head.appendChild(s);
+        });
+        return pdfjsPromise;
+      }
+
+      async function ensureThumbnails(it) {
+        if (it._thumbs || !it.file) return;
+        it._thumbs = {};
+        try {
+          const lib = await loadPdfJs();
+          if (!lib) return;
+          const buf = await it.file.arrayBuffer();
+          const pdf = await lib.getDocument({ data: buf }).promise;
+          for (let p = 1; p <= Math.min(it.pages, pdf.numPages); p++) {
+            const page = await pdf.getPage(p);
+            const vp0 = page.getViewport({ scale: 1 });
+            const scale = Math.min(1.5, 130 / Math.max(vp0.width, 1));
+            const vp = page.getViewport({ scale });
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.floor(vp.width));
+            canvas.height = Math.max(1, Math.floor(vp.height));
+            await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+            it._thumbs[p] = canvas.toDataURL("image/png");
+            if (previewItem === it) {
+              const slot = previewGrid.querySelector(`[data-thumb-page="${p}"]`);
+              if (slot) {
+                slot.textContent = "";
+                const img = document.createElement("img");
+                img.src = it._thumbs[p];
+                img.alt = `Page ${p}`;
+                slot.appendChild(img);
+              }
+            }
+          }
+        } catch {}
+      }
+
+      function renderPreview() {
+        if (!previewItem) return;
+        const it = previewItem;
+        const sel = it.selectedPages || [];
+        previewTitle.textContent = it.file.name;
+        previewSubtitle.textContent = `${sel.length} of ${it.pages} page${it.pages === 1 ? "" : "s"} selected`;
+        pageRangeInput.value = sel.join(", ");
+        previewGrid.textContent = "";
+
+        const selectedSet = new Set(sel);
+        const unselected = allPageNums(it.pages).filter((p) => !selectedSet.has(p));
+
+        const buildCard = (pageNum, selectedIdx) => {
+          const isSelected = selectedIdx !== -1;
+          const card = document.createElement("div");
+          card.className = "page-card" + (isSelected ? " selected" : "");
+          card.dataset.page = String(pageNum);
+          card.draggable = isSelected;
+
+          if (isSelected) {
+            card.addEventListener("dragstart", (e) => {
+              pageDragIdx = selectedIdx;
+              card.classList.add("dragging");
+              if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = "move";
+                e.dataTransfer.setData("text/plain", String(selectedIdx));
+              }
+            });
+            card.addEventListener("dragover", (e) => {
+              if (pageDragIdx === null || pageDragIdx === selectedIdx) return;
+              e.preventDefault();
+              card.classList.add("drag-over");
+            });
+            card.addEventListener("dragleave", (e) => {
+              if (!card.contains(e.relatedTarget)) card.classList.remove("drag-over");
+            });
+            card.addEventListener("drop", (e) => {
+              if (pageDragIdx === null) return;
+              e.preventDefault();
+              e.stopPropagation();
+              card.classList.remove("drag-over");
+              const from = pageDragIdx;
+              pageDragIdx = null;
+              if (from !== selectedIdx && from >= 0 && from < it.selectedPages.length) {
+                const [moved] = it.selectedPages.splice(from, 1);
+                it.selectedPages.splice(selectedIdx, 0, moved);
+                resetResult();
+                renderPreview();
+                render();
+              }
+            });
+            card.addEventListener("dragend", () => {
+              pageDragIdx = null;
+              card.classList.remove("dragging");
+              previewGrid.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+            });
+          }
+
+          const thumb = document.createElement("div");
+          thumb.className = "thumb-box";
+          thumb.dataset.thumbPage = String(pageNum);
+          if (it._thumbs && it._thumbs[pageNum]) {
+            const img = document.createElement("img");
+            img.src = it._thumbs[pageNum];
+            img.alt = `Page ${pageNum}`;
+            thumb.appendChild(img);
+          } else {
+            const ph = document.createElement("span");
+            ph.className = "thumb-fallback";
+            ph.textContent = `Page ${pageNum}`;
+            thumb.appendChild(ph);
+          }
+          if (isSelected) {
+            const badge = document.createElement("span");
+            badge.className = "order-badge";
+            badge.textContent = `#${selectedIdx + 1}`;
+            thumb.appendChild(badge);
+          }
+          thumb.addEventListener("click", () => togglePreviewPage(pageNum, selectedIdx));
+          card.appendChild(thumb);
+
+          const foot = document.createElement("div");
+          foot.className = "page-foot";
+          const lbl = document.createElement("label");
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = isSelected;
+          cb.setAttribute("aria-label", `Select page ${pageNum}`);
+          cb.addEventListener("change", () => togglePreviewPage(pageNum, selectedIdx));
+          lbl.appendChild(cb);
+          lbl.appendChild(document.createTextNode(`Page ${pageNum}`));
+          foot.appendChild(lbl);
+
+          if (isSelected) {
+            const moves = document.createElement("div");
+            moves.className = "page-moves";
+            const mkMove = (txt, aria, delta, dis) => {
+              const b = document.createElement("button");
+              b.type = "button"; b.textContent = txt; b.setAttribute("aria-label", aria);
+              b.disabled = dis;
+              b.addEventListener("click", (e) => {
+                e.stopPropagation();
+                const target = selectedIdx + delta;
+                if (target < 0 || target >= it.selectedPages.length) return;
+                [it.selectedPages[selectedIdx], it.selectedPages[target]] = [it.selectedPages[target], it.selectedPages[selectedIdx]];
+                resetResult();
+                renderPreview();
+                render();
+              });
+              return b;
+            };
+            moves.appendChild(mkMove("←", `Move page ${pageNum} earlier`, -1, selectedIdx === 0));
+            moves.appendChild(mkMove("→", `Move page ${pageNum} later`, 1, selectedIdx === sel.length - 1));
+            foot.appendChild(moves);
+          }
+          card.appendChild(foot);
+          return card;
+        };
+
+        sel.forEach((p, idx) => previewGrid.appendChild(buildCard(p, idx)));
+        unselected.forEach((p) => previewGrid.appendChild(buildCard(p, -1)));
+      }
+
+      function togglePreviewPage(pageNum, selectedIdx) {
+        if (!previewItem) return;
+        rangeErrorEl.hidden = true;
+        if (selectedIdx !== -1) {
+          previewItem.selectedPages.splice(selectedIdx, 1);
+        } else {
+          previewItem.selectedPages.push(pageNum);
+        }
+        resetResult();
+        renderPreview();
+        render();
+      }
+
+      function openPreview(it) {
+        previewItem = it;
+        rangeErrorEl.hidden = true;
+        previewModal.hidden = false;
+        renderPreview();
+        ensureThumbnails(it);
+      }
+
+      function closePreview() {
+        previewModal.hidden = true;
+        previewItem = null;
+        pageDragIdx = null;
+        rangeErrorEl.hidden = true;
+      }
+
+      previewClose.addEventListener("click", closePreview);
+      previewModal.addEventListener("click", (e) => { if (e.target === previewModal) closePreview(); });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !previewModal.hidden) closePreview(); });
+
+      const applyRange = () => {
+        if (!previewItem) return;
+        const parsed = parsePageRange(pageRangeInput.value, previewItem.pages);
+        if (parsed.error) {
+          rangeErrorEl.textContent = parsed.error;
+          rangeErrorEl.hidden = false;
+          return;
+        }
+        rangeErrorEl.hidden = true;
+        previewItem.selectedPages = parsed.pages;
+        resetResult();
+        renderPreview();
+        render();
+      };
+      applyRangeBtn.addEventListener("click", applyRange);
+      pageRangeInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyRange(); } });
+      selectAllPagesBtn.addEventListener("click", () => {
+        if (!previewItem) return;
+        rangeErrorEl.hidden = true;
+        previewItem.selectedPages = allPageNums(previewItem.pages);
+        resetResult(); renderPreview(); render();
+      });
+      clearPagesBtn.addEventListener("click", () => {
+        if (!previewItem) return;
+        rangeErrorEl.hidden = true;
+        previewItem.selectedPages = [];
+        resetResult(); renderPreview(); render();
+      });
+      reversePagesBtn.addEventListener("click", () => {
+        if (!previewItem) return;
+        rangeErrorEl.hidden = true;
+        previewItem.selectedPages.reverse();
+        resetResult(); renderPreview(); render();
       });
 
       mergeBtn.addEventListener("click", async () => {
         checkExpirations();
         // Files that failed or expired are skipped; the rest merge in list order.
-        const ids = items.filter((x) => x.state === "done").map((x) => x.id);
-        if (ids.length < 2) {
-          setStatus("At least 2 non-expired PDFs are required to merge.", true);
+        const readyItems = items.filter((x) => x.state === "done");
+        const hasCustom = readyItems.some((x) => !isDefaultPages(x));
+        const totalSelected = readyItems.reduce((sum, x) => sum + (x.selectedPages ? x.selectedPages.length : 0), 0);
+        if (totalSelected < 1 || (readyItems.length < 2 && !(readyItems.length === 1 && hasCustom))) {
+          setStatus("Select at least 2 PDFs (or customize pages on 1 PDF) to merge.", true);
           return;
         }
+        if (readyItems.some((x) => !x.selectedPages || x.selectedPages.length === 0)) {
+          setStatus("Each included PDF must have at least 1 selected page (or remove it).", true);
+          return;
+        }
+        const payload = hasCustom || readyItems.length === 1
+          ? { files: readyItems.map((x) => ({ file_id: x.id, pages: x.selectedPages })) }
+          : { file_ids: readyItems.map((x) => x.id) };
         merging = true; resetResult(); setStatus("Merging…"); render();
         try {
           const res = await fetch("/api/merge", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ file_ids: ids }),
+            body: JSON.stringify(payload),
           });
           if (!res.ok) throw new Error(await readError(res));
           const data = await res.json();
