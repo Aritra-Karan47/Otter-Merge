@@ -1,40 +1,27 @@
 # otter-merge
 
-```
-.
-├── app.py
-├── schema.sql
-├── requirements.txt
-├── vercel.json
-├── .env.example
-├── templates/index.html
-└── static/
-    └── logo/logo.png      <- replace with your logo
-```
+A fast, stateless PDF merger built with Flask, Neon (Postgres + S3-compatible object storage), and Layerbase (Redis-compatible cache). Upload PDFs, preview and pick specific pages, reorder files or individual pages, and download one merged PDF—with zero local disk writes.
 
-## Deploy
+## What It Does
+- **Upload & Validate**: Drag-and-drop up to 10 PDFs (4 MB / 500 pages each) with live upload progress, one-click retry, and automatic validation.
+- **Preview & Select Pages**: Inspect page thumbnails in the browser, toggle individual pages or enter ranges (e.g. `1-3, 5`), and reorder pages or files via drag-and-drop or arrow controls.
+- **Fast Merge & Direct Download**: Merges selected pages in memory with `pypdf`, stores binaries in Neon S3, caches repeat merges in Layerbase Redis, and serves downloads via short-lived presigned S3 URLs.
+- **Auto-Expiring Storage**: Staged uploads and merged outputs expire after 24 hours (15 minutes for download tokens) and are purged from both Postgres and S3 via `/api/cron/cleanup`.
 
-1. **Neon (Postgres + Object Storage)**: create a project, copy the **pooled** connection string (host contains `-pooler`) as `DATABASE_URL`, and create an S3 storage bucket + credentials for `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, and `AWS_BUCKET`.
-   Tables are created automatically on first request from `schema.sql` (or run it manually in the Neon SQL editor).
-2. **Layerbase**: create a Redis-compatible instance, copy its URL (`rediss://...`) as `LAYERBASE_URL`.
-3. Generate a secret: `openssl rand -hex 32` -> `CRON_SECRET`.
-4. Add all environment variables in Vercel: Project -> Settings -> Environment Variables (or `vercel env add`).
-5. Drop your logo at `static/logo/logo.png`.
-6. Deploy: `npm i -g vercel && vercel --prod` (or import the Git repo).
-7. Vercel Cron calls `/api/cron/cleanup` daily at 03:00 UTC with `Authorization: Bearer $CRON_SECRET`.
+## Stack
+- **Backend**: Python, Flask, `pypdf`, `psycopg`, `boto3`, `redis`
+- **Storage & Cache**: Neon Postgres (metadata), Neon Object Storage (S3 PDFs), Layerbase Redis (merge cache, download tokens, rate limiting)
+- **Frontend**: Self-contained HTML/CSS/JS in [templates/index.html](templates/index.html) with lazy-loaded `pdf.js` previews
 
-## Local run
-```
+## Quick Start
+```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # fill in Neon, Layerbase, S3, and CRON_SECRET
+cp .env.example .env   # add Neon DATABASE_URL, AWS_* S3 keys, LAYERBASE_URL, CRON_SECRET
 flask --app app run
 ```
 
-## Limits
-- 4MB per uploaded PDF, 10 files and 25MB total per merge, uploads/merged files expire after 1 hour, download tokens after 15 minutes.
-- Rate limits per IP: 30 uploads/min, 10 merges/min, 30 downloads/min.
-
-## Notes on Vercel limits
-Vercel caps request bodies at 4.5MB. Uploads are staged one file at a time to stay under that,
-and `/api/download/<token>` redirects to a short-lived presigned Neon S3 URL so merged PDFs download directly from object storage.
+## Limits & Deployment
+- **Caps**: 4 MB and 500 pages per upload; 10 files, 25 MB, and 1,000 pages per merge.
+- **Rate Limits (per IP)**: 30 uploads/min, 10 merges/min, 30 downloads/min.
+- **Vercel**: Ready for serverless deployment via [vercel.json](vercel.json) (daily cron at `03:00 UTC` and presigned S3 download redirects to bypass Vercel's 4.5 MB response limit).
