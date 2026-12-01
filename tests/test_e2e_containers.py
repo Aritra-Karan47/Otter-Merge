@@ -64,7 +64,11 @@ def test_e2e_containers(monkeypatch):
         headers={"Authorization": f"Bearer {otter_app.CRON_SECRET}"},
     )
     assert cron.status_code == 200
-    assert cron.get_json() == {"uploaded_files_deleted": 2, "merged_files_deleted": 1}
+    assert cron.get_json() == {
+        "uploaded_files_deleted": 2,
+        "merged_files_deleted": 1,
+        "bucket_orphans_deleted": 0,
+    }
     assert otter_app.s3_get_bytes(f"uploads/{id1}.pdf") is None
     assert otter_app.s3_get_bytes(f"uploads/{id2}.pdf") is None
     assert otter_app.s3_get_bytes(f"merged/{merged_id}.pdf") is None

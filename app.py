@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import boto3
 import psycopg
@@ -53,8 +53,9 @@ MAX_PAGES_PER_FILE = 500
 MAX_MERGE_TOTAL_PAGES = 1000
 MIN_FILES_PER_MERGE = 2
 
-UPLOAD_TTL_SECONDS = 60 * 60  # staged uploads live 1 hour
-MERGED_TTL_SECONDS = 60 * 60  # merged files live 1 hour
+UPLOAD_TTL_SECONDS = 24 * 60 * 60  # staged uploads live 24 hours
+MERGED_TTL_SECONDS = 24 * 60 * 60  # merged files live 24 hours
+BUCKET_RETENTION_SECONDS = 24 * 60 * 60  # sweep S3 bucket objects > 24h old
 CACHE_TTL_SECONDS = 15 * 60  # Layerbase merge cache + download token
 MIN_REUSE_TTL_SECONDS = 60  # re-merge if existing DB row has <60s left
 PRESIGNED_URL_TTL_SECONDS = 5 * 60  # S3 presigned download URL lifetime
@@ -173,11 +174,14 @@ def ensure_schema():
         _schema_ready = True
 
 
-def run_cleanup():
+def run_cleanup(sweep_bucket=True):
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=BUCKET_RETENTION_SECONDS)
     with db() as conn:
         up_rows = conn.execute("SELECT id, s3_key FROM uploaded_files WHERE expires_at < NOW()").fetchall()
         mg_rows = conn.execute("SELECT id, s3_key FROM merged_files WHERE expires_at < NOW()").fetchall()
-        failed_keys = s3_delete_keys([r[1] for r in up_rows] + [r[1] for r in mg_rows])
+        tracked_keys = {r[1] for r in up_rows} | {r[1] for r in mg_rows}
+        orphan_keys = [k for k in s3_list_expired_keys(cutoff) if k not in tracked_keys] if sweep_bucket else []
+        failed_keys = s3_delete_keys(list(tracked_keys) + orphan_keys)
         up_del_ids = [r[0] for r in up_rows if r[1] not in failed_keys]
         mg_del_ids = [r[0] for r in mg_rows if r[1] not in failed_keys]
         a = 0
@@ -186,13 +190,18 @@ def run_cleanup():
         b = 0
         if mg_del_ids:
             b = conn.execute("DELETE FROM merged_files WHERE id = ANY(%s::uuid[])", (mg_del_ids,)).rowcount
-    return {"uploaded_files_deleted": a, "merged_files_deleted": b}
+    orphan_deleted = sum(1 for k in orphan_keys if k not in failed_keys)
+    return {
+        "uploaded_files_deleted": a,
+        "merged_files_deleted": b,
+        "bucket_orphans_deleted": orphan_deleted,
+    }
 
 
 def maybe_cleanup():
     if random.random() < CLEANUP_PROBABILITY:
         try:
-            emit(request_id=g.request_id, route=request.path, lazy_cleanup=run_cleanup())
+            emit(request_id=g.request_id, route=request.path, lazy_cleanup=run_cleanup(sweep_bucket=False))
         except Exception as e:  # never fail a request because of cleanup
             emit(level="warn", msg="lazy cleanup failed", error=repr(e))
 
@@ -242,6 +251,33 @@ def s3_get_bytes(key):
         if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
             return None
         raise
+
+
+def s3_list_expired_keys(cutoff, prefixes=("uploads/", "merged/")):
+    client = s3()
+    expired = []
+    for prefix in prefixes:
+        token = None
+        while True:
+            kwargs = {"Bucket": AWS_BUCKET, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            resp = client.list_objects_v2(**kwargs) or {}
+            for obj in resp.get("Contents", []):
+                key = obj.get("Key")
+                lm = obj.get("LastModified")
+                if not key or lm is None:
+                    continue
+                if lm.tzinfo is None:
+                    lm = lm.replace(tzinfo=timezone.utc)
+                if lm <= cutoff:
+                    expired.append(key)
+            if not resp.get("IsTruncated"):
+                break
+            token = resp.get("NextContinuationToken")
+            if not token:
+                break
+    return expired
 
 
 def s3_delete_keys(keys):

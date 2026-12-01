@@ -80,9 +80,11 @@ class FakeBody:
 class FakeS3:
     def __init__(self):
         self.objects = {}
+        self.last_modified = {}
 
     def put_object(self, Bucket, Key, Body, **_kwargs):
         self.objects[(Bucket, Key)] = bytes(Body)
+        self.last_modified[(Bucket, Key)] = datetime.now(timezone.utc)
 
     def get_object(self, Bucket, Key):
         data = self.objects.get((Bucket, Key))
@@ -93,7 +95,25 @@ class FakeS3:
     def delete_objects(self, Bucket, Delete):
         for item in Delete.get("Objects", []):
             self.objects.pop((Bucket, item["Key"]), None)
+            self.last_modified.pop((Bucket, item["Key"]), None)
         return {"Deleted": Delete.get("Objects", [])}
+
+    def list_objects_v2(self, Bucket, Prefix="", ContinuationToken=None):
+        keys = sorted(k for (b, k) in self.objects if b == Bucket and k.startswith(Prefix))
+        start = int(ContinuationToken or 0)
+        chunk = keys[start : start + 1000]
+        contents = [
+            {
+                "Key": k,
+                "LastModified": self.last_modified.get((Bucket, k), datetime.now(timezone.utc)),
+            }
+            for k in chunk
+        ]
+        is_trunc = start + 1000 < len(keys)
+        res = {"Contents": contents, "IsTruncated": is_trunc}
+        if is_trunc:
+            res["NextContinuationToken"] = str(start + 1000)
+        return res
 
     def generate_presigned_url(self, _op, Params, ExpiresIn):
         return f"https://s3.example.test/{Params['Bucket']}/{Params['Key']}?expires={ExpiresIn}"
@@ -409,6 +429,10 @@ def test_cron_cleanup_auth_and_s3_deletion(env):
 
     res = client.get("/api/cron/cleanup", headers={"Authorization": "Bearer cron-secret-123"})
     assert res.status_code == 200
-    assert res.get_json() == {"uploaded_files_deleted": 1, "merged_files_deleted": 1}
+    assert res.get_json() == {
+        "uploaded_files_deleted": 1,
+        "merged_files_deleted": 1,
+        "bucket_orphans_deleted": 0,
+    }
     assert ("test-bucket", f"uploads/{uid}.pdf") not in fake_s3.objects
     assert ("test-bucket", f"merged/{mid}.pdf") not in fake_s3.objects

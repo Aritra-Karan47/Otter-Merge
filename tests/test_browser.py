@@ -205,6 +205,7 @@ def test_ttl_expiry_and_reupload_recovery(live_url):
             await page.locator("#expired-prompt").wait_for(state="visible", timeout=5000)
             await page.locator("#download").wait_for(state="hidden", timeout=5000)
             assert await page.locator(".item.expired").count() == 2
+            assert "24 hours" in await page.locator("#expired-msg").inner_text()
 
             # Click "Re-upload expired" and verify both recover to done
             await page.locator("#reupload-all").click()
