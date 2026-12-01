@@ -1,4 +1,8 @@
-# otter-merge
+<p align="center">
+  <img src="static/logo/logo.png" alt="otter-merge logo" width="96" />
+</p>
+
+<h1 align="center">otter-merge</h1>
 
 A fast, stateless PDF merger built with Flask, Neon (Postgres + S3-compatible object storage), and Layerbase (Redis-compatible cache). Upload PDFs, preview and pick specific pages, reorder files or individual pages, and download one merged PDF—with zero local disk writes.
 
