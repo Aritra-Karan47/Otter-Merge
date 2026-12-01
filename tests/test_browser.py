@@ -283,7 +283,7 @@ def test_retry_drag_reorder_dropzone_and_25mb_summary(live_url):
             # Add second file, check #summary, drag-reorder second before first (#10), then merge
             await page.set_input_files("#picker", [make_file_payload("second.pdf")])
             await page.locator(".item.done").nth(1).wait_for(timeout=3000)
-            assert "6 pages" in await page.locator("#summary").inner_text()
+            assert "6 selected pages" in await page.locator("#summary").inner_text()
 
             await page.locator("#list .item").nth(1).drag_to(page.locator("#list .item").nth(0))
             await page.locator("#merge").click()
