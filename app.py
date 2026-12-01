@@ -573,9 +573,12 @@ def merge():
 
         # 3) In-memory merge, in the exact requested order
         writer = PdfWriter()
+        pages = 0
         try:
             for i in ids:
-                writer.append(PdfReader(io.BytesIO(blobs[i]), strict=False))
+                reader = PdfReader(io.BytesIO(blobs[i]), strict=False)
+                pages += len(reader.pages)
+                writer.append(reader)
             out = io.BytesIO()
             writer.write(out)
         except Exception as e:
@@ -584,7 +587,6 @@ def merge():
         finally:
             writer.close()
         merged = out.getvalue()
-        pages = len(PdfReader(io.BytesIO(merged)).pages)
         del blobs
 
         merged_id = str(uuid.uuid4())
