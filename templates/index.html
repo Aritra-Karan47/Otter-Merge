@@ -21,9 +21,12 @@
     .drop { position: relative; display: flex; flex-direction: column; gap: 2px; align-items: center; padding: 28px 16px; text-align: center; background: var(--card); border: 2px dashed var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s, background-color .15s; }
     .drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent); background: var(--tint); }
     .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .drop strong, .drop span { pointer-events: none; }
     .drop span { color: var(--muted); font-size: .9rem; }
     .list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; }
-    .item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+    .item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; cursor: grab; transition: border-color .15s, background-color .15s, opacity .15s; }
+    .item.dragging { opacity: .45; cursor: grabbing; }
+    .item.drag-over { border-color: var(--accent); background: var(--tint); }
     .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .item .meta { display: block; font-size: .8rem; color: var(--muted); }
     .item.error .meta, .item.expired .meta { color: var(--bad); }
@@ -31,8 +34,12 @@
     .item.done .meta { color: var(--ok); }
     .item button { width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer; font-size: 1rem; flex-shrink: 0; }
     .item button.reupload { width: auto; padding: 0 10px; font-size: .85rem; font-weight: 600; border-color: rgba(255, 123, 114, 0.6); color: var(--bad); }
+    .item button.retry { width: auto; padding: 0 10px; font-size: .85rem; font-weight: 600; border-color: var(--accent); color: var(--accent); }
     .item button:hover:not(:disabled) { border-color: var(--accent); background: var(--tint); color: var(--ink); }
     .item button:disabled { opacity: .35; cursor: default; }
+    .summary { margin: 10px 0 0; font-size: .88rem; color: var(--muted); }
+    .summary.error { color: var(--bad); }
+    .summary[hidden] { display: none; }
     .prompt { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 10px 12px; background: rgba(255, 123, 114, 0.1); border: 1px solid rgba(255, 123, 114, 0.45); border-radius: 10px; font-size: .9rem; }
     .prompt[hidden] { display: none; }
     .prompt button { padding: 6px 12px; border: 1px solid rgba(255, 123, 114, 0.6); border-radius: 8px; background: transparent; color: var(--bad); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
@@ -69,6 +76,7 @@
     </label>
 
     <ul id="list" class="list" aria-live="polite"></ul>
+    <p id="summary" class="summary" role="status" hidden></p>
     <p id="empty" class="empty">No files yet. Choose PDFs to get started.</p>
     <div id="expired-prompt" class="prompt" role="alert" hidden>
       <span id="expired-msg"></span>
@@ -85,17 +93,17 @@
   </main>
   <script>
     (() => {
-      const MAX_FILES = 10, MAX_BYTES = 4 * 1024 * 1024;
+      const MAX_FILES = 10, MAX_BYTES = 4 * 1024 * 1024, MAX_TOTAL_BYTES = 25 * 1024 * 1024;
       const UPLOAD_TTL_MS = ({{ upload_ttl|default(3600)|tojson }}) * 1000;
       const $ = (id) => document.getElementById(id);
-      const picker = $("picker"), list = $("list"), empty = $("empty"),
+      const picker = $("picker"), list = $("list"), summaryEl = $("summary"), empty = $("empty"),
             mergeBtn = $("merge"), clearBtn = $("clear"), statusEl = $("status"),
             statusText = $("status-text"), countdownEl = $("countdown"),
             expiredPrompt = $("expired-prompt"), expiredMsg = $("expired-msg"),
             reuploadAllBtn = $("reupload-all"), dl = $("download"), drop = $("drop");
 
-      let items = []; // {file, state: queued|uploading|done|error|expired, id, pages, error, uploadedAt, expiresAt}
-      let uploading = false, merging = false, currentController = null;
+      let items = []; // {file, state: queued|uploading|done|error|expired, id, pages, error, progress, retryable, uploadedAt, expiresAt}
+      let uploading = false, merging = false, currentXhr = null, dragIdx = null;
       let downloadExpiresAt = null, ttlTimer = null;
 
       const fmt = (n) => (n < 1024 * 1024 ? (n / 1024).toFixed(0) + " KB" : (n / 1024 / 1024).toFixed(1) + " MB");
@@ -110,7 +118,7 @@
           return `${it.pages} page${it.pages === 1 ? "" : "s"} · ${fmt(it.file.size)} · uploaded ${fmtTime(it.uploadedAt)} (${leftMin}m left)`;
         }
         if (it.state === "expired") return `Expired after 1 hour (uploaded ${fmtTime(it.uploadedAt)}) · Re-upload to include`;
-        if (it.state === "uploading") return "Uploading…";
+        if (it.state === "uploading") return typeof it.progress === "number" ? `Uploading… ${it.progress}%` : "Uploading…";
         if (it.state === "queued") return "Waiting…";
         return it.error;
       };
@@ -187,12 +195,62 @@
         uploadQueue();
       }
 
+      function retryItem(it) {
+        if (!it || it.state !== "error" || !it.retryable) return;
+        it.state = "queued";
+        it.error = null;
+        it.progress = null;
+        resetResult();
+        setStatus("");
+        render();
+        uploadQueue();
+      }
+
       function render() {
         const now = Date.now();
         list.textContent = "";
         items.forEach((it, i) => {
           const li = document.createElement("li");
           li.className = "item " + (it.state === "error" ? "error" : it.state === "expired" ? "expired" : it.state === "done" ? "done" : "");
+          li.draggable = !merging;
+          li.addEventListener("dragstart", (e) => {
+            if (merging) { e.preventDefault(); return; }
+            dragIdx = i;
+            li.classList.add("dragging");
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", String(i));
+            }
+          });
+          li.addEventListener("dragover", (e) => {
+            if (dragIdx === null || dragIdx === i || merging) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            li.classList.add("drag-over");
+          });
+          li.addEventListener("dragleave", (e) => {
+            if (!li.contains(e.relatedTarget)) li.classList.remove("drag-over");
+          });
+          li.addEventListener("drop", (e) => {
+            if (dragIdx === null) return;
+            e.preventDefault();
+            e.stopPropagation();
+            li.classList.remove("drag-over");
+            const from = dragIdx;
+            dragIdx = null;
+            if (from !== i && !merging && from >= 0 && from < items.length) {
+              const [moved] = items.splice(from, 1);
+              items.splice(i, 0, moved);
+              resetResult();
+              render();
+            }
+          });
+          li.addEventListener("dragend", () => {
+            dragIdx = null;
+            li.classList.remove("dragging");
+            list.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+          });
+
           const text = document.createElement("div");
           text.className = "name";
           text.textContent = it.file.name;
@@ -212,14 +270,37 @@
           };
           if (it.state === "expired") {
             li.appendChild(mk("Re-upload", `Re-upload ${it.file.name}`, () => requeueItems([it]), false, "reupload"));
+          } else if (it.state === "error" && it.retryable) {
+            li.appendChild(mk("Retry", `Retry ${it.file.name}`, () => retryItem(it), false, "retry"));
           }
           li.appendChild(mk("↑", `Move ${it.file.name} up`, () => move(i, -1), i === 0));
           li.appendChild(mk("↓", `Move ${it.file.name} down`, () => move(i, 1), i === items.length - 1));
           li.appendChild(mk("✕", `Remove ${it.file.name}`, () => removeItem(i), false));
           list.appendChild(li);
         });
-        const ready = items.filter((x) => x.state === "done").length;
+        const readyItems = items.filter((x) => x.state === "done");
+        const ready = readyItems.length;
+        const readyBytes = readyItems.reduce((sum, x) => sum + x.file.size, 0);
+        const readyPages = readyItems.reduce((sum, x) => sum + (x.pages || 0), 0);
+        const totalBytes = items.reduce((sum, x) => sum + x.file.size, 0);
+        const overSizeLimit = readyBytes > MAX_TOTAL_BYTES;
         const expiredCount = items.filter((x) => x.state === "expired").length;
+
+        summaryEl.hidden = items.length === 0;
+        if (items.length > 0) {
+          summaryEl.classList.toggle("error", overSizeLimit);
+          if (overSizeLimit) {
+            summaryEl.textContent = `${ready} ready · ${readyPages} pages · ${fmt(readyBytes)} / 25 MB — Combined size exceeds the 25 MB limit. Remove a file to merge.`;
+          } else if (ready > 0) {
+            summaryEl.textContent = `${ready} of ${items.length} ready · ${readyPages} page${readyPages === 1 ? "" : "s"} · ${fmt(readyBytes)} / 25 MB`;
+          } else {
+            summaryEl.textContent = `${items.length} file${items.length === 1 ? "" : "s"} · ${fmt(totalBytes)} / 25 MB`;
+          }
+        } else {
+          summaryEl.classList.remove("error");
+          summaryEl.textContent = "";
+        }
+
         empty.hidden = items.length > 0;
         expiredPrompt.hidden = expiredCount === 0;
         if (expiredCount > 0) {
@@ -228,7 +309,7 @@
             : `${expiredCount} uploaded files expired after 1 hour.`;
         }
         reuploadAllBtn.disabled = merging || expiredCount === 0;
-        mergeBtn.disabled = merging || uploading || ready < 2;
+        mergeBtn.disabled = merging || uploading || ready < 2 || overSizeLimit;
         clearBtn.disabled = merging || items.length === 0;
         syncTimer();
       }
@@ -242,8 +323,8 @@
 
       function removeItem(i) {
         const [removed] = items.splice(i, 1);
-        if (removed && removed.state === "uploading" && currentController) {
-          currentController.abort();
+        if (removed && removed.state === "uploading" && currentXhr) {
+          currentXhr.abort();
         }
         resetResult(); render();
       }
@@ -251,6 +332,37 @@
       async function readError(res) {
         try { return (await res.json()).error || `Request failed (${res.status}).`; }
         catch { return `Request failed (${res.status}).`; }
+      }
+
+      function uploadFileWithProgress(it) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          currentXhr = xhr;
+          xhr.open("POST", "/api/upload");
+          xhr.upload.onprogress = (e) => {
+            if (!e.lengthComputable || !e.total) return;
+            it.progress = Math.min(100, Math.round((e.loaded / e.total) * 100));
+            if (it._metaEl) it._metaEl.textContent = fmtItemMeta(it);
+          };
+          xhr.onload = () => {
+            let data = null;
+            try { data = JSON.parse(xhr.responseText); } catch {}
+            if (xhr.status >= 200 && xhr.status < 300 && data) {
+              resolve(data);
+            } else {
+              reject(new Error((data && data.error) || `Request failed (${xhr.status}).`));
+            }
+          };
+          xhr.onerror = () => reject(new Error("Upload failed."));
+          xhr.onabort = () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          const fd = new FormData();
+          fd.append("file", it.file, it.file.name);
+          xhr.send(fd);
+        });
       }
 
       async function uploadQueue() {
@@ -261,31 +373,26 @@
             const it = items.find((x) => x.state === "queued");
             if (!it) break;
             it.state = "uploading";
+            it.progress = 0;
+            it.retryable = false;
             render();
-            currentController = new AbortController();
             try {
-              const fd = new FormData();
-              fd.append("file", it.file, it.file.name);
-              const res = await fetch("/api/upload", {
-                method: "POST",
-                body: fd,
-                signal: currentController.signal,
-              });
-              if (!res.ok) throw new Error(await readError(res));
-              const data = await res.json();
+              const data = await uploadFileWithProgress(it);
               const ttlMs = Number(data.expires_in) > 0 ? Number(data.expires_in) * 1000 : UPLOAD_TTL_MS;
               it.id = data.file_id;
               it.pages = data.pages;
               it.uploadedAt = Date.now();
               it.expiresAt = it.uploadedAt + ttlMs;
+              it.progress = 100;
               it.state = "done";
             } catch (e) {
               if (e.name !== "AbortError") {
                 it.state = "error";
                 it.error = e.message || "Upload failed.";
+                it.retryable = true;
               }
             } finally {
-              currentController = null;
+              currentXhr = null;
             }
             render();
           }
@@ -300,7 +407,7 @@
         for (const file of files) {
           if (items.length >= MAX_FILES) { setStatus(`You can merge up to ${MAX_FILES} files.`, true); break; }
           const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-          const it = { file, state: "queued" };
+          const it = { file, state: "queued", retryable: false };
           if (!isPdf) { it.state = "error"; it.error = "Not a PDF file."; }
           else if (file.size > MAX_BYTES) { it.state = "error"; it.error = `Larger than 4MB (${fmt(file.size)}).`; }
           items.push(it);
@@ -310,13 +417,20 @@
 
       picker.addEventListener("change", () => { addFiles(Array.from(picker.files)); picker.value = ""; });
       ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
-      ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
-      drop.addEventListener("drop", (e) => addFiles(Array.from(e.dataTransfer.files)));
+      drop.addEventListener("dragleave", (e) => {
+        e.preventDefault();
+        if (!drop.contains(e.relatedTarget)) drop.classList.remove("over");
+      });
+      drop.addEventListener("drop", (e) => {
+        e.preventDefault();
+        drop.classList.remove("over");
+        addFiles(Array.from(e.dataTransfer.files));
+      });
       reuploadAllBtn.addEventListener("click", () => requeueItems(items));
 
       clearBtn.addEventListener("click", () => {
         items = [];
-        if (currentController) currentController.abort();
+        if (currentXhr) currentXhr.abort();
         resetResult(); setStatus(""); render();
       });
 

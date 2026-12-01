@@ -339,3 +339,25 @@ def test_merge_preserves_exact_page_order_and_duplicates(env):
     mid_aa = fake_redis.get(f"dl:{res_aa.get_json()['download_token']}")
     pages_aa = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{mid_aa}.pdf")])).pages
     assert [float(p.mediabox.width) for p in pages_aa] == [200, 200]
+
+
+def test_issue12_merge_counts_pages_without_reparsing_output(env, monkeypatch):
+    client, _, _, _ = env
+    id1 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes(2)), "a.pdf")}).get_json()["file_id"]
+    id2 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes(3)), "b.pdf")}).get_json()["file_id"]
+    id3 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes(4)), "c.pdf")}).get_json()["file_id"]
+
+    reader_calls = []
+    orig_reader = otter_app.PdfReader
+
+    def spy_reader(*args, **kwargs):
+        reader_calls.append(1)
+        return orig_reader(*args, **kwargs)
+
+    monkeypatch.setattr(otter_app, "PdfReader", spy_reader)
+
+    res = client.post("/api/merge", json={"file_ids": [id1, id2, id3]})
+    assert res.status_code == 200
+    assert res.get_json()["pages"] == 9
+    # Exactly one PdfReader per source PDF, never re-parsing the merged output bytes
+    assert len(reader_calls) == 3

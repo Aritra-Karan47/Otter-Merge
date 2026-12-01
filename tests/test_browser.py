@@ -213,3 +213,109 @@ def test_ttl_expiry_and_reupload_recovery(live_url):
             await browser.close()
 
     asyncio.run(_run())
+
+
+@pytest.mark.browser
+def test_retry_drag_reorder_dropzone_and_25mb_summary(live_url):
+    from playwright.async_api import async_playwright
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+
+            attempts = {"n": 0}
+            merged_payload = {}
+
+            async def handle_upload(route):
+                attempts["n"] += 1
+                n = attempts["n"]
+                if n == 1:
+                    await route.fulfill(
+                        status=500,
+                        content_type="application/json",
+                        body=json.dumps({"error": "Temporary upload error."}),
+                    )
+                    return
+                await route.fulfill(
+                    status=201,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "file_id": f"00000000-0000-4000-8000-00000000000{n}",
+                            "filename": f"file{n}.pdf",
+                            "pages": 3,
+                            "expires_in": 3600,
+                        }
+                    ),
+                )
+
+            async def handle_merge(route):
+                merged_payload.update(route.request.post_data_json)
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "download_token": "tokdrag",
+                            "download_url": "/api/download/tokdrag",
+                            "pages": 6,
+                            "cached": False,
+                            "expires_in": 900,
+                        }
+                    ),
+                )
+
+            await page.route("**/api/upload", handle_upload)
+            await page.route("**/api/merge", handle_merge)
+            await page.goto(live_url)
+
+            # Issue #7: child elements of #drop have pointer-events: none
+            pe = await page.locator("#drop strong").evaluate("el => getComputedStyle(el).pointerEvents")
+            assert pe == "none"
+
+            # Issue #9: failed upload displays Retry button and recovers on click
+            await page.set_input_files("#picker", [make_file_payload("first.pdf")])
+            await page.locator('button[aria-label="Retry first.pdf"]').wait_for(state="visible", timeout=3000)
+            await page.locator('button[aria-label="Retry first.pdf"]').click()
+            await page.locator(".item.done").nth(0).wait_for(timeout=3000)
+
+            # Add second file, check #summary, drag-reorder second before first (#10), then merge
+            await page.set_input_files("#picker", [make_file_payload("second.pdf")])
+            await page.locator(".item.done").nth(1).wait_for(timeout=3000)
+            assert "6 pages" in await page.locator("#summary").inner_text()
+
+            await page.locator("#list .item").nth(1).drag_to(page.locator("#list .item").nth(0))
+            await page.locator("#merge").click()
+            await page.locator("#download").wait_for(state="visible", timeout=3000)
+            assert merged_payload["file_ids"] == [
+                "00000000-0000-4000-8000-000000000003",
+                "00000000-0000-4000-8000-000000000002",
+            ]
+
+            # Issue #8: dropping >25MB combined disables #merge with warning in #summary
+            await page.locator("#clear").click()
+            await page.evaluate(
+                """() => {
+                    const dt = new DataTransfer();
+                    const big = new ArrayBuffer(3.8 * 1024 * 1024);
+                    for (let i = 0; i < 7; i++) {
+                        dt.items.add(
+                            new File([big], `big${i}.pdf`, { type: "application/pdf" })
+                        );
+                    }
+                    const dropEl = document.getElementById("drop");
+                    dropEl.dispatchEvent(
+                        new DragEvent("drop", { bubbles: true, dataTransfer: dt })
+                    );
+                }"""
+            )
+            await page.locator(".item.done").nth(6).wait_for(timeout=10000)
+            assert (
+                "Exceeds 25 MB" in await page.locator("#summary").inner_text()
+                or "exceeds the 25 MB" in await page.locator("#summary").inner_text()
+            )
+            assert await page.locator("#merge").is_disabled()
+            await browser.close()
+
+    asyncio.run(_run())
