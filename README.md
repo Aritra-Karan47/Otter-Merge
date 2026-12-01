@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="static/logo/logo.png" alt="otter-merge logo" width="96" />
+  <img src="static/logo/logo-rounded.png" alt="otter-merge logo" width="96" />
 </p>
 
 <h1 align="center">otter-merge</h1>
