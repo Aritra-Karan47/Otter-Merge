@@ -173,7 +173,11 @@ def test_issue3_cleanup_verifies_s3_delete_errors(env, monkeypatch):
 
     res = client.get("/api/cron/cleanup", headers={"Authorization": "Bearer cron-secret-123"})
     assert res.status_code == 200
-    assert res.get_json() == {"uploaded_files_deleted": 1, "merged_files_deleted": 1}
+    assert res.get_json() == {
+        "uploaded_files_deleted": 1,
+        "merged_files_deleted": 1,
+        "bucket_orphans_deleted": 0,
+    }
     assert uid_ok not in fake_db.uploaded
     assert uid_fail in fake_db.uploaded  # kept in DB for retry because S3 deletion failed
     assert mid_missing not in fake_db.merged

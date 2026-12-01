@@ -172,6 +172,20 @@
         return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
       };
       const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      const fmtRemaining = (ms) => {
+        const mins = Math.max(1, Math.ceil(ms / 60000));
+        if (mins < 60) return `${mins}m left`;
+        const hrs = Math.floor(mins / 60), rem = mins % 60;
+        return rem ? `${hrs}h ${rem}m left` : `${hrs}h left`;
+      };
+      const ttlLabel = (() => {
+        const hrs = Math.round(UPLOAD_TTL_MS / 3600000);
+        if (UPLOAD_TTL_MS >= 3600000 && UPLOAD_TTL_MS % 3600000 === 0) {
+          return hrs === 1 ? "1 hour" : `${hrs} hours`;
+        }
+        const mins = Math.max(1, Math.round(UPLOAD_TTL_MS / 60000));
+        return mins === 1 ? "1 minute" : `${mins} minutes`;
+      })();
       const allPageNums = (n) => Array.from({ length: n }, (_, idx) => idx + 1);
       const isDefaultPages = (it) => {
         const sel = it.selectedPages;
@@ -184,14 +198,13 @@
       };
       const fmtItemMeta = (it, now = Date.now()) => {
         if (it.state === "done") {
-          const leftMin = Math.max(1, Math.ceil((it.expiresAt - now) / 60000));
           const sel = it.selectedPages || allPageNums(it.pages);
           const pageLabel = isDefaultPages(it)
             ? `${it.pages} page${it.pages === 1 ? "" : "s"}`
             : `${sel.length} of ${it.pages} pages (${formatPageList(sel)})`;
-          return `${pageLabel} · ${fmt(it.file.size)} · uploaded ${fmtTime(it.uploadedAt)} (${leftMin}m left)`;
+          return `${pageLabel} · ${fmt(it.file.size)} · uploaded ${fmtTime(it.uploadedAt)} (${fmtRemaining(it.expiresAt - now)})`;
         }
-        if (it.state === "expired") return `Expired after 1 hour (uploaded ${fmtTime(it.uploadedAt)}) · Re-upload to include`;
+        if (it.state === "expired") return `Expired after ${ttlLabel} (uploaded ${fmtTime(it.uploadedAt)}) · Re-upload to include`;
         if (it.state === "uploading") return typeof it.progress === "number" ? `Uploading… ${it.progress}%` : "Uploading…";
         if (it.state === "queued") return "Waiting…";
         return it.error;
@@ -386,8 +399,8 @@
         expiredPrompt.hidden = expiredCount === 0;
         if (expiredCount > 0) {
           expiredMsg.textContent = expiredCount === 1
-            ? "1 uploaded file expired after 1 hour."
-            : `${expiredCount} uploaded files expired after 1 hour.`;
+            ? `1 uploaded file expired after ${ttlLabel}.`
+            : `${expiredCount} uploaded files expired after ${ttlLabel}.`;
         }
         reuploadAllBtn.disabled = merging || expiredCount === 0;
         mergeBtn.disabled = merging || uploading || overSizeLimit || readyPages < 1 || (ready < 2 && !(ready === 1 && hasCustomPages));
