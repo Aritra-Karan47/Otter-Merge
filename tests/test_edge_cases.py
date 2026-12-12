@@ -9,7 +9,7 @@ from botocore.exceptions import ClientError
 from pypdf import PdfReader, PdfWriter
 
 import app as otter_app
-from tests.test_app import FakeConn, FakeDBState, FakeRedis, FakeS3, make_pdf_bytes
+from tests.test_app import FakeConn, FakeDBState, FakeRedis, FakeS3, authenticate_test_client, make_pdf_bytes
 
 
 def make_sized_pdf(num_pages, width):
@@ -40,11 +40,13 @@ def env(monkeypatch):
     monkeypatch.setattr(otter_app, "db", lambda: FakeConn(fake_db))
 
     client = otter_app.app.test_client()
+    authenticate_test_client(client, fake_redis, fake_db)
     return client, fake_redis, fake_s3, fake_db
 
 
 def test_rate_limiting_429_and_fail_open(env, monkeypatch):
     client, fake_redis, _, _ = env
+    monkeypatch.setattr(otter_app, "MAX_USER_ACTIVE_FILES", 100)
     pdf = make_pdf_bytes(1)
 
     limit, _ = otter_app.RATE_LIMITS["upload"]
@@ -208,13 +210,15 @@ def test_orphan_rollback_race_and_dedupe_fallback(env, monkeypatch):
 
     source_hash = hashlib.sha256(f"{id1},{id2}".encode()).hexdigest()
     winner_id = str(uuid.uuid4())
+    uid = fake_db.default_user_id
     fake_db.merged[winner_id] = {
         "id": winner_id,
+        "user_id": uid,
         "source_hash": source_hash,
         "filename": "winner.pdf",
         "file_size": 100,
         "page_count": 2,
-        "s3_key": f"merged/{winner_id}.pdf",
+        "s3_key": f"merged/{uid}/{winner_id}.pdf",
         "expires_at": datetime.now(timezone.utc) - timedelta(seconds=1),
     }
 
@@ -222,18 +226,19 @@ def test_orphan_rollback_race_and_dedupe_fallback(env, monkeypatch):
     class RaceDBConn(FakeConn):
         def execute(self, sql, params=None):
             norm = " ".join(sql.split())
-            if norm.startswith("SELECT id, page_count FROM merged_files WHERE source_hash=%s AND expires_at > NOW()"):
+            if norm.startswith("SELECT id, page_count FROM merged_files WHERE user_id=%s AND source_hash=%s"):
                 return super().execute(sql, params)
-            if norm.startswith("DELETE FROM merged_files WHERE source_hash=%s AND expires_at <= NOW()"):
+            if norm.startswith("DELETE FROM merged_files WHERE user_id=%s AND source_hash=%s AND expires_at <= NOW()"):
                 res = super().execute(sql, params)
                 # Another worker inserted winner right after expired check
                 fake_db.merged[winner_id] = {
                     "id": winner_id,
+                    "user_id": uid,
                     "source_hash": source_hash,
                     "filename": "winner.pdf",
                     "file_size": 100,
                     "page_count": 2,
-                    "s3_key": f"merged/{winner_id}.pdf",
+                    "s3_key": f"merged/{uid}/{winner_id}.pdf",
                     "expires_at": datetime.now(timezone.utc) + timedelta(minutes=30),
                 }
                 return res
@@ -244,11 +249,11 @@ def test_orphan_rollback_race_and_dedupe_fallback(env, monkeypatch):
     assert race_res.status_code == 200
     assert fake_redis.get(f"dl:{race_res.get_json()['download_token']}") == winner_id
     # Only uploads + winner key (no orphan loser key)
-    assert all(k[1] in {f"uploads/{id1}.pdf", f"uploads/{id2}.pdf"} for k in fake_s3.objects)
+    assert all(k[1] in {f"uploads/{uid}/{id1}.pdf", f"uploads/{uid}/{id2}.pdf"} for k in fake_s3.objects)
 
     # 4. Layerbase cache miss falls back to Postgres dedupe without re-merging
     monkeypatch.setattr(otter_app, "db", lambda: FakeConn(fake_db))
-    fake_redis.delete(f"merge:{source_hash}")
+    fake_redis.delete(f"merge:{uid}:{source_hash}")
     dedupe_res = client.post("/api/merge", json={"file_ids": [id1, id2]})
     assert dedupe_res.status_code == 200
     assert dedupe_res.get_json()["cached"] is False
@@ -262,7 +267,7 @@ def test_orphan_rollback_race_and_dedupe_fallback(env, monkeypatch):
     assert refresh_res.get_json()["cached"] is True
     tok2 = refresh_res.get_json()["download_token"]
     assert tok2 != tok1
-    assert json.loads(fake_redis.get(f"merge:{source_hash}"))["token"] == tok2
+    assert json.loads(fake_redis.get(f"merge:{uid}:{source_hash}"))["token"] == tok2
 
 
 def test_s3_helpers_and_503_unconfigured(env, monkeypatch):
@@ -312,7 +317,8 @@ def test_s3_helpers_and_503_unconfigured(env, monkeypatch):
 
 
 def test_merge_preserves_exact_page_order_and_duplicates(env):
-    client, fake_redis, fake_s3, _ = env
+    client, fake_redis, fake_s3, fake_db = env
+    uid = fake_db.default_user_id
     pdf_a = make_sized_pdf(1, 200)
     pdf_b = make_sized_pdf(2, 400)
 
@@ -323,21 +329,21 @@ def test_merge_preserves_exact_page_order_and_duplicates(env):
     res_ab = client.post("/api/merge", json={"file_ids": [id_a, id_b]})
     assert res_ab.status_code == 200
     mid_ab = fake_redis.get(f"dl:{res_ab.get_json()['download_token']}")
-    pages_ab = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{mid_ab}.pdf")])).pages
+    pages_ab = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{uid}/{mid_ab}.pdf")])).pages
     assert [float(p.mediabox.width) for p in pages_ab] == [200, 400, 400]
 
     # [B, A] -> widths [400, 400, 200]
     res_ba = client.post("/api/merge", json={"file_ids": [id_b, id_a]})
     assert res_ba.status_code == 200
     mid_ba = fake_redis.get(f"dl:{res_ba.get_json()['download_token']}")
-    pages_ba = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{mid_ba}.pdf")])).pages
+    pages_ba = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{uid}/{mid_ba}.pdf")])).pages
     assert [float(p.mediabox.width) for p in pages_ba] == [400, 400, 200]
 
     # Duplicate [A, A] -> widths [200, 200]
     res_aa = client.post("/api/merge", json={"file_ids": [id_a, id_a]})
     assert res_aa.status_code == 200
     mid_aa = fake_redis.get(f"dl:{res_aa.get_json()['download_token']}")
-    pages_aa = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{mid_aa}.pdf")])).pages
+    pages_aa = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{uid}/{mid_aa}.pdf")])).pages
     assert [float(p.mediabox.width) for p in pages_aa] == [200, 200]
 
 

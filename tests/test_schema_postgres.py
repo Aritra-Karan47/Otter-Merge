@@ -14,7 +14,7 @@ def test_schema_idempotency_and_legacy_migration():
         ddl = f.read()
 
     with psycopg.connect(POSTGRES_URL) as conn:
-        conn.execute("DROP TABLE IF EXISTS uploaded_files, merged_files CASCADE")
+        conn.execute("DROP TABLE IF EXISTS uploaded_files, merged_files, users CASCADE")
 
         # 1. Fresh install + repeat execution (idempotency)
         conn.execute(ddl)
@@ -25,11 +25,11 @@ def test_schema_idempotency_and_legacy_migration():
                 "SELECT column_name FROM information_schema.columns WHERE table_name = 'uploaded_files'"
             ).fetchall()
         }
-        assert "s3_key" in cols
+        assert {"s3_key", "user_id", "content_hash"} <= cols
         assert "pdf_data" not in cols
 
-        # 2. Legacy schema migration (pdf_data BYTEA -> s3_key TEXT NOT NULL)
-        conn.execute("DROP TABLE IF EXISTS uploaded_files, merged_files CASCADE")
+        # 2. Legacy schema migration (pdf_data BYTEA -> s3_key/user_id + composite unique constraint)
+        conn.execute("DROP TABLE IF EXISTS uploaded_files, merged_files, users CASCADE")
         conn.execute(
             """
             CREATE TABLE uploaded_files (
@@ -65,3 +65,12 @@ def test_schema_idempotency_and_legacy_migration():
             )
             assert "pdf_data" not in info
             assert info.get("s3_key") == "NO"
+            assert info.get("user_id") == "NO"
+
+        constraints = {
+            r[0]
+            for r in conn.execute(
+                "SELECT conname FROM pg_constraint WHERE conrelid = 'public.merged_files'::regclass AND contype = 'u'"
+            ).fetchall()
+        }
+        assert "uq_merged_files_user_source_hash" in constraints
