@@ -26,6 +26,17 @@
     .auth-field { display: flex; flex-direction: column; gap: 4px; font-size: .88rem; color: var(--muted); }
     .auth-field input { padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: .95rem; }
     .auth-field input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .room-bar { margin-bottom: 16px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+    .room-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .room-row[hidden] { display: none; }
+    .room-join { display: flex; gap: 8px; align-items: center; flex: 1; justify-content: flex-end; min-width: 210px; }
+    .room-join input { flex: 1; max-width: 210px; min-width: 120px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: .88rem; text-transform: uppercase; }
+    .room-join input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .room-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .room-badge { font-size: .9rem; color: var(--ink); }
+    .room-badge strong { color: var(--accent); letter-spacing: .05em; }
+    .room-meta { font-size: .84rem; color: var(--muted); }
+    .room-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .logo { width: 48px; height: 48px; border-radius: 10px; object-fit: contain; }
     h1 { margin: 0; font-size: 1.5rem; }
     .sub { margin: 2px 0 0; color: var(--muted); }
@@ -154,6 +165,26 @@
       </div>
     </header>
 
+    <section class="room-bar" aria-label="Shared collaboration room">
+      <div id="room-inactive" class="room-row">
+        <button id="create-room-btn" type="button" class="btn-sm">Create shared room</button>
+        <form id="join-room-form" class="room-join">
+          <input id="join-room-code" type="text" placeholder="Room code (e.g. OTTR7K2P)" maxlength="16" autocomplete="off" spellcheck="false" aria-label="Room code">
+          <button id="join-room-btn" type="submit" class="btn-sm primary">Join room</button>
+        </form>
+      </div>
+      <div id="room-active" class="room-row" hidden>
+        <div class="room-info">
+          <span class="room-badge">Room: <strong id="room-code-label"></strong></span>
+          <span id="room-meta" class="room-meta"></span>
+        </div>
+        <div class="room-actions">
+          <button id="copy-room-link" type="button" class="btn-sm">Copy invite link</button>
+          <button id="leave-room-btn" type="button" class="btn-sm">Leave room</button>
+        </div>
+      </div>
+    </section>
+
     <label class="drop" id="drop" for="picker">
       <input id="picker" type="file" accept="application/pdf,.pdf" multiple>
       <strong>Choose PDF files</strong>
@@ -265,6 +296,11 @@
             authErrorEl = $("auth-error"), authForm = $("auth-form"),
             authEmailInput = $("auth-email"), authPasswordInput = $("auth-password"),
             authSubmitBtn = $("auth-submit"),
+            roomInactive = $("room-inactive"), roomActive = $("room-active"),
+            createRoomBtn = $("create-room-btn"), joinRoomForm = $("join-room-form"),
+            joinRoomCodeInput = $("join-room-code"), roomCodeLabel = $("room-code-label"),
+            roomMetaEl = $("room-meta"), copyRoomLinkBtn = $("copy-room-link"),
+            leaveRoomBtn = $("leave-room-btn"),
             outputNameInput = $("output-name"), mergeBtn = $("merge"), clearBtn = $("clear"),
             statusEl = $("status"), statusText = $("status-text"), countdownEl = $("countdown"),
             expiredPrompt = $("expired-prompt"), expiredMsg = $("expired-msg"),
@@ -280,11 +316,17 @@
             reversePagesBtn = $("reverse-pages"), rangeErrorEl = $("range-error"),
             previewGrid = $("preview-grid");
 
-      let items = []; // {file, state, id, pages, selectedPages, error, progress, retryable, uploadedAt, expiresAt, _thumbs, serverOnly}
+      let items = []; // {file, state, id, pages, selectedPages, error, progress, retryable, uploadedAt, expiresAt, _thumbs, serverOnly, uploadedBy}
       const activeXhrs = new Map();
       const isUploading = () => activeXhrs.size > 0;
       let queueRunning = false, authPaused = false, merging = false, dragIdx = null;
       let currentUser = null, authMode = "login", authBusy = false;
+      let activeRoom = null, pendingRoomAction = null, roomPollTimer = null;
+      let lastRoomUploadSig = "", lastSyncedMergedId = null;
+      const urlRoomParam = (new URLSearchParams(window.location.search).get("room") || "").trim().toUpperCase();
+      if (/^[A-Za-z0-9]{6,16}$/.test(urlRoomParam)) {
+        pendingRoomAction = { type: "join", code: urlRoomParam };
+      }
       let previewItem = null, pageDragIdx = null, pdfjsPromise = null;
       let downloadExpiresAt = null, lastMergedMeta = null, ttlTimer = null;
 
@@ -327,7 +369,8 @@
           const pageLabel = isDefaultPages(it)
             ? `${it.pages} page${it.pages === 1 ? "" : "s"}`
             : `${sel.length} of ${it.pages} pages (${formatPageList(sel)})`;
-          return `${pageLabel} · ${fmt(it.file.size)} · uploaded ${fmtTime(it.uploadedAt)} (${fmtRemaining(it.expiresAt - now)})`;
+          const who = it.uploadedBy ? ` · by ${it.uploadedBy}` : "";
+          return `${pageLabel} · ${fmt(it.file.size)}${who} · uploaded ${fmtTime(it.uploadedAt)} (${fmtRemaining(it.expiresAt - now)})`;
         }
         if (it.state === "expired") return `Expired after ${ttlLabel} (uploaded ${fmtTime(it.uploadedAt)}) · Re-upload to include`;
         if (it.state === "uploading") return typeof it.progress === "number" ? `Uploading… ${it.progress}%` : "Uploading…";
@@ -403,6 +446,233 @@
         userEmailEl.textContent = currentUser ? currentUser.email : "";
       }
 
+      function renderRoomBar() {
+        roomInactive.hidden = Boolean(activeRoom);
+        roomActive.hidden = !activeRoom;
+        if (activeRoom) {
+          roomCodeLabel.textContent = activeRoom.code;
+          const cnt = Array.isArray(activeRoom.members) ? activeRoom.members.length : 1;
+          roomMetaEl.textContent = `${cnt} collaborator${cnt === 1 ? "" : "s"}`;
+        } else {
+          roomCodeLabel.textContent = "";
+          roomMetaEl.textContent = "";
+        }
+      }
+
+      function setRoomQueryParam(code) {
+        try {
+          const u = new URL(window.location.href);
+          if (code) u.searchParams.set("room", code);
+          else u.searchParams.delete("room");
+          window.history.replaceState({}, "", u.pathname + u.search + u.hash);
+        } catch {}
+      }
+
+      function stopRoomPolling() {
+        if (roomPollTimer) {
+          clearInterval(roomPollTimer);
+          roomPollTimer = null;
+        }
+      }
+
+      function startRoomPolling() {
+        stopRoomPolling();
+        if (!activeRoom) return;
+        roomPollTimer = setInterval(() => {
+          if (!activeRoom || document.hidden || dragIdx !== null || isUploading() || merging) return;
+          fetchRoomState(activeRoom.code, { quiet: true });
+        }, 3000);
+      }
+
+      function applyRoomSnapshot(data) {
+        if (!data || !data.room) return;
+        activeRoom = {
+          id: data.room.id,
+          code: data.room.code,
+          name: data.room.name,
+          members: Array.isArray(data.members) ? data.members : [],
+        };
+        renderRoomBar();
+
+        const uploads = Array.isArray(data.uploads) ? data.uploads : [];
+        const sig = uploads.map((u) => `${u.file_id}:${u.position}`).join(",");
+        if (sig !== lastRoomUploadSig) {
+          lastRoomUploadSig = sig;
+          const now = Date.now();
+          const prevById = new Map(items.filter((x) => x.id).map((x) => [x.id, x]));
+          const pendingLocal = items.filter((x) => !x.id && x.state !== "done");
+          const syncedItems = uploads.map((u) => {
+            const existing = prevById.get(u.file_id);
+            const ttlMs = Math.max(1, Number(u.expires_in) || 0) * 1000;
+            const pages = Math.max(1, Number(u.pages) || 1);
+            const createdTs = u.created_at ? Date.parse(u.created_at) : now;
+            if (existing) {
+              existing.uploadedBy = u.uploaded_by || existing.uploadedBy || "";
+              existing.expiresAt = now + ttlMs;
+              return existing;
+            }
+            return {
+              id: u.file_id,
+              file: { name: u.filename || "document.pdf", size: Number(u.file_size) || 0, lastModified: 0 },
+              state: "done",
+              pages,
+              selectedPages: allPageNums(pages),
+              uploadedAt: Number.isFinite(createdTs) ? createdTs : now,
+              expiresAt: now + ttlMs,
+              uploadedBy: u.uploaded_by || "",
+              serverOnly: true,
+            };
+          });
+          items = [...syncedItems, ...pendingLocal];
+          render();
+        }
+
+        const latest = data.latest_merge;
+        if (latest && latest.download_url && latest.merged_id !== lastSyncedMergedId) {
+          lastSyncedMergedId = latest.merged_id;
+          const ttlMs = (Number(latest.expires_in) > 0 ? Number(latest.expires_in) : 900) * 1000;
+          downloadExpiresAt = Date.now() + ttlMs;
+          lastMergedMeta = { pages: latest.pages ?? null, filename: latest.filename || "merged.pdf" };
+          resultActions.hidden = false;
+          dl.href = latest.download_url;
+          dl.hidden = false;
+          delete dl.dataset.expired;
+          previewMergedBtn.hidden = false;
+          setStatus(
+            `Room PDF merged (${latest.pages ?? ""} pages). Link expires in ${Math.round(ttlMs / 60000)} minutes.`,
+            false,
+            ` (${fmtClock(ttlMs)} left)`
+          );
+          syncTimer();
+        }
+      }
+
+      async function fetchRoomState(code, { quiet = false } = {}) {
+        try {
+          const res = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
+          if (res.status === 401) {
+            currentUser = null;
+            renderAuth();
+            if (!quiet) {
+              pendingRoomAction = { type: "join", code };
+              openAuthModal("login", `Sign in to view shared room ${code}.`);
+            }
+            return false;
+          }
+          if (!res.ok) {
+            if (!quiet) setStatus(await readError(res), true);
+            return false;
+          }
+          applyRoomSnapshot(await res.json());
+          return true;
+        } catch {
+          if (!quiet) setStatus("Could not reach shared room.", true);
+          return false;
+        }
+      }
+
+      async function createSharedRoom() {
+        if (!currentUser) {
+          pendingRoomAction = { type: "create" };
+          openAuthModal("login", "Sign in to create a shared merge room.");
+          return;
+        }
+        try {
+          const res = await fetch("/api/rooms", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (res.status === 401) {
+            currentUser = null;
+            renderAuth();
+            pendingRoomAction = { type: "create" };
+            openAuthModal("login", "Sign in to create a shared merge room.");
+            return;
+          }
+          if (!res.ok) throw new Error(await readError(res));
+          const data = await res.json();
+          const code = data.room && data.room.code;
+          if (!code) return;
+          items = items.filter((x) => !x.id && x.state !== "done");
+          lastRoomUploadSig = "";
+          lastSyncedMergedId = null;
+          resetResult();
+          setRoomQueryParam(code);
+          await fetchRoomState(code);
+          startRoomPolling();
+          setStatus(`Shared room ${code} created. Share the invite link with collaborators.`);
+          uploadQueue();
+        } catch (e) {
+          setStatus(e.message || "Could not create shared room.", true);
+        }
+      }
+
+      async function joinSharedRoom(rawCode) {
+        const code = String(rawCode || "").trim().toUpperCase();
+        if (!/^[A-Za-z0-9]{6,16}$/.test(code)) {
+          setStatus("Enter a valid 6-16 character room code.", true);
+          return;
+        }
+        if (!currentUser) {
+          pendingRoomAction = { type: "join", code };
+          openAuthModal("login", `Sign in to join shared room ${code}.`);
+          return;
+        }
+        try {
+          const res = await fetch(`/api/rooms/${encodeURIComponent(code)}/join`, { method: "POST" });
+          if (res.status === 401) {
+            currentUser = null;
+            renderAuth();
+            pendingRoomAction = { type: "join", code };
+            openAuthModal("login", `Sign in to join shared room ${code}.`);
+            return;
+          }
+          if (!res.ok) throw new Error(await readError(res));
+          items = items.filter((x) => !x.id && x.state !== "done");
+          lastRoomUploadSig = "";
+          lastSyncedMergedId = null;
+          resetResult();
+          setRoomQueryParam(code);
+          joinRoomCodeInput.value = "";
+          await fetchRoomState(code);
+          startRoomPolling();
+          setStatus(`Joined shared room ${code}.`);
+          uploadQueue();
+        } catch (e) {
+          setStatus(e.message || "Could not join shared room.", true);
+        }
+      }
+
+      async function leaveSharedRoom() {
+        stopRoomPolling();
+        activeRoom = null;
+        pendingRoomAction = null;
+        lastRoomUploadSig = "";
+        lastSyncedMergedId = null;
+        setRoomQueryParam("");
+        renderRoomBar();
+        items = items.filter((x) => !x.id && x.state !== "done");
+        closePreview();
+        resetResult();
+        setStatus("Returned to your private workspace.");
+        render();
+        if (currentUser) await hydrateFiles();
+      }
+
+      async function syncRoomOrder() {
+        if (!activeRoom) return;
+        const orderedIds = items.filter((x) => x.state === "done" && x.id).map((x) => x.id);
+        lastRoomUploadSig = orderedIds.map((id, idx) => `${id}:${idx}`).join(",");
+        try {
+          await fetch(`/api/rooms/${encodeURIComponent(activeRoom.code)}/order`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ file_ids: orderedIds }),
+          });
+        } catch {}
+      }
+
       function setAuthMode(mode) {
         authMode = mode === "register" ? "register" : "login";
         const isReg = authMode === "register";
@@ -469,12 +739,23 @@
           if (!res.ok) {
             currentUser = null;
             renderAuth();
+            if (pendingRoomAction && pendingRoomAction.type === "join") {
+              openAuthModal("login", `Sign in to join shared room ${pendingRoomAction.code}.`);
+            }
             return;
           }
           const data = await res.json();
           currentUser = data.user || null;
           renderAuth();
-          if (currentUser) await hydrateFiles();
+          if (currentUser) {
+            if (pendingRoomAction && pendingRoomAction.type === "join") {
+              const code = pendingRoomAction.code;
+              pendingRoomAction = null;
+              await joinSharedRoom(code);
+            } else {
+              await hydrateFiles();
+            }
+          }
         } catch {
           renderAuth();
         }
@@ -494,6 +775,26 @@
 
       openLoginBtn.addEventListener("click", () => openAuthModal("login"));
       openRegisterBtn.addEventListener("click", () => openAuthModal("register"));
+      createRoomBtn.addEventListener("click", createSharedRoom);
+      joinRoomForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        joinSharedRoom(joinRoomCodeInput.value);
+      });
+      copyRoomLinkBtn.addEventListener("click", async () => {
+        if (!activeRoom) return;
+        const shareUrl = `${window.location.origin}/?room=${encodeURIComponent(activeRoom.code)}`;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(shareUrl);
+            setStatus(`Invite link copied for room ${activeRoom.code}.`);
+          } else {
+            setStatus(`Share code: ${activeRoom.code}`);
+          }
+        } catch {
+          setStatus(`Share link: ${shareUrl}`);
+        }
+      });
+      leaveRoomBtn.addEventListener("click", leaveSharedRoom);
       authCloseBtn.addEventListener("click", closeAuthModal);
       authModal.addEventListener("click", (e) => { if (e.target === authModal) closeAuthModal(); });
       authTabLogin.addEventListener("click", () => setAuthMode("login"));
@@ -531,7 +832,17 @@
           renderAuth();
           closeAuthModal();
           setStatus("");
-          await hydrateFiles();
+          if (pendingRoomAction) {
+            const act = pendingRoomAction;
+            pendingRoomAction = null;
+            if (act.type === "create") await createSharedRoom();
+            else if (act.type === "join") await joinSharedRoom(act.code);
+          } else if (activeRoom) {
+            await fetchRoomState(activeRoom.code);
+            startRoomPolling();
+          } else {
+            await hydrateFiles();
+          }
           uploadQueue();
         } catch (err) {
           authErrorEl.textContent = err.message || "Authentication failed.";
@@ -544,6 +855,11 @@
 
       logoutBtn.addEventListener("click", async () => {
         try { await fetch("/api/auth/logout", { method: "POST" }); } catch {}
+        stopRoomPolling();
+        activeRoom = null;
+        lastRoomUploadSig = "";
+        lastSyncedMergedId = null;
+        renderRoomBar();
         currentUser = null;
         for (const xhr of activeXhrs.values()) xhr.abort();
         activeXhrs.clear();
@@ -634,6 +950,7 @@
               items.splice(i, 0, moved);
               resetResult();
               render();
+              syncRoomOrder();
             }
           });
           li.addEventListener("dragend", () => {
@@ -720,6 +1037,7 @@
         if (j < 0 || j >= items.length) return;
         [items[i], items[j]] = [items[j], items[i]];
         resetResult(); render();
+        syncRoomOrder();
       }
 
       function removeItem(i) {
@@ -766,6 +1084,7 @@
           };
           const fd = new FormData();
           fd.append("file", it.file, it.file.name);
+          if (activeRoom) fd.append("room_code", activeRoom.code);
           xhr.send(fd);
         });
       }
@@ -786,8 +1105,13 @@
             it.selectedPages = allPageNums(data.pages);
             it.uploadedAt = Date.now();
             it.expiresAt = it.uploadedAt + ttlMs;
+            if (data.uploaded_by) it.uploadedBy = data.uploaded_by;
+            else if (activeRoom && currentUser) it.uploadedBy = currentUser.email;
             it.progress = 100;
             it.state = "done";
+            if (activeRoom) {
+              lastRoomUploadSig = items.filter((x) => x.state === "done" && x.id).map((x, idx) => `${x.id}:${idx}`).join(",");
+            }
           } catch (e) {
             if (e.name === "AbortError") {
               // Removed or aborted while uploading.
@@ -1210,6 +1534,7 @@
         const payload = hasCustom || readyItems.length === 1
           ? { files: readyItems.map((x) => ({ file_id: x.id, pages: x.selectedPages })) }
           : { file_ids: readyItems.map((x) => x.id) };
+        if (activeRoom) payload.room_code = activeRoom.code;
         const outName = outputNameInput.value.trim();
         if (outName) payload.filename = outName;
         merging = true; resetResult(); setStatus("Merging…"); render();
@@ -1264,6 +1589,7 @@
       });
 
       renderAuth();
+      renderRoomBar();
       render();
       hydrateWorkspace();
     })();

@@ -14,7 +14,7 @@ def test_schema_idempotency_and_legacy_migration():
         ddl = f.read()
 
     with psycopg.connect(POSTGRES_URL) as conn:
-        conn.execute("DROP TABLE IF EXISTS uploaded_files, merged_files, users CASCADE")
+        conn.execute("DROP TABLE IF EXISTS uploaded_files, merged_files, room_members, rooms, users CASCADE")
 
         # 1. Fresh install + repeat execution (idempotency)
         conn.execute(ddl)
@@ -25,11 +25,11 @@ def test_schema_idempotency_and_legacy_migration():
                 "SELECT column_name FROM information_schema.columns WHERE table_name = 'uploaded_files'"
             ).fetchall()
         }
-        assert {"s3_key", "user_id", "content_hash"} <= cols
+        assert {"s3_key", "user_id", "content_hash", "room_id", "position", "uploaded_by_email"} <= cols
         assert "pdf_data" not in cols
 
-        # 2. Legacy schema migration (pdf_data BYTEA -> s3_key/user_id + composite unique constraint)
-        conn.execute("DROP TABLE IF EXISTS uploaded_files, merged_files, users CASCADE")
+        # 2. Legacy schema migration (pdf_data BYTEA -> s3_key/user_id/room columns + constraints)
+        conn.execute("DROP TABLE IF EXISTS uploaded_files, merged_files, room_members, rooms, users CASCADE")
         conn.execute(
             """
             CREATE TABLE uploaded_files (
@@ -66,6 +66,7 @@ def test_schema_idempotency_and_legacy_migration():
             assert "pdf_data" not in info
             assert info.get("s3_key") == "NO"
             assert info.get("user_id") == "NO"
+            assert "room_id" in info
 
         constraints = {
             r[0]

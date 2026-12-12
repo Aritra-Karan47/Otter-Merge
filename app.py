@@ -64,8 +64,10 @@ CACHE_TTL_SECONDS = 15 * 60  # Layerbase merge cache + download token
 MIN_REUSE_TTL_SECONDS = 60  # re-merge if existing DB row has <60s left
 PRESIGNED_URL_TTL_SECONDS = 5 * 60  # S3 presigned download URL lifetime
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # Layerbase user session lifetime
+ROOM_TTL_SECONDS = 24 * 60 * 60  # shared collaborative rooms live 24 hours
 SESSION_COOKIE_NAME = "otter_session"
 TRUSTED_PROXY_HOPS = int(os.environ.get("TRUSTED_PROXY_HOPS", "1") or "1")
+ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 RATE_LIMITS = {  # (max requests, window seconds)
     "auth": (10, 60),
@@ -74,11 +76,13 @@ RATE_LIMITS = {  # (max requests, window seconds)
     "download": (30, 60),
     "files": (60, 60),
     "delete": (30, 60),
+    "rooms": (30, 60),
 }
 CLEANUP_PROBABILITY = 0.02
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+ROOM_CODE_RE = re.compile(r"^[A-Za-z0-9]{6,16}$")
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
@@ -211,9 +215,10 @@ def ensure_schema():
                     with db() as conn:
                         cnt = conn.execute(
                             "SELECT COUNT(*) FROM information_schema.tables "
-                            "WHERE table_schema='public' AND table_name IN ('users', 'uploaded_files', 'merged_files')"
+                            "WHERE table_schema='public' AND table_name IN "
+                            "('users', 'rooms', 'room_members', 'uploaded_files', 'merged_files')"
                         ).fetchone()[0]
-                    if cnt == 3:
+                    if cnt == 5:
                         _schema_ready = True
                         return
                 except psycopg.Error:
@@ -250,6 +255,7 @@ def run_cleanup(sweep_bucket=True):
         b = 0
         if mg_del_ids:
             b = conn.execute("DELETE FROM merged_files WHERE id = ANY(%s::uuid[])", (mg_del_ids,)).rowcount
+        conn.execute("DELETE FROM rooms WHERE expires_at < NOW()")
     orphan_deleted = sum(1 for k in orphan_keys if k not in failed_keys)
     return {
         "uploaded_files_deleted": a,
@@ -673,6 +679,224 @@ def auth_me():
     return jsonify({"user": {"id": sess["user_id"], "email": sess["email"]}})
 
 
+def _clean_room_name(raw):
+    text = re.sub(r"[\x00-\x1f\x7f]", "", str(raw or "")).strip()[:80]
+    return text or "Shared Merge Room"
+
+
+def _require_room_member(conn, raw_code, user_id):
+    if not isinstance(raw_code, str) or not ROOM_CODE_RE.match(raw_code.strip()):
+        raise ApiError(400, "Invalid room code.")
+    code = raw_code.strip().upper()
+    row = conn.execute(
+        """SELECT r.id::text, r.code, r.name,
+                  GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (r.expires_at - NOW())))::int)
+           FROM rooms r
+           JOIN room_members rm ON rm.room_id = r.id
+           WHERE r.code=%s AND rm.user_id=%s AND r.expires_at > NOW()""",
+        (code, user_id),
+    ).fetchone()
+    if not row:
+        raise ApiError(404, "Shared room not found.")
+    return {"id": str(row[0]), "code": row[1], "name": row[2], "expires_in": int(row[3])}
+
+
+@app.post("/api/rooms")
+@require_auth
+def create_room():
+    rate_limit("rooms", by_user=True)
+    ensure_schema()
+
+    body = request.get_json(silent=True) or {}
+    name = _clean_room_name(body.get("name"))
+    room_id = str(uuid.uuid4())
+    code = None
+    with db() as conn:
+        for _ in range(5):
+            cand = "".join(secrets.choice(ROOM_ALPHABET) for _ in range(8))
+            ins = conn.execute(
+                """INSERT INTO rooms (id, code, name, created_by, expires_at)
+                   VALUES (%s, %s, %s, %s, NOW() + make_interval(secs => %s))
+                   ON CONFLICT (code) DO NOTHING RETURNING code""",
+                (room_id, cand, name, g.user_id, ROOM_TTL_SECONDS),
+            ).fetchone()
+            if ins:
+                code = ins[0]
+                break
+        if not code:
+            raise ApiError(500, "Could not allocate a unique room code. Please try again.")
+        conn.execute(
+            "INSERT INTO room_members (room_id, user_id, role) VALUES (%s, %s, 'owner') "
+            "ON CONFLICT (room_id, user_id) DO NOTHING",
+            (room_id, g.user_id),
+        )
+    return jsonify({"room": {"id": room_id, "code": code, "name": name, "expires_in": ROOM_TTL_SECONDS}}), 201
+
+
+@app.post("/api/rooms/<code>/join")
+@require_auth
+def join_room(code):
+    rate_limit("rooms", by_user=True)
+    ensure_schema()
+
+    if not ROOM_CODE_RE.match(code.strip()):
+        raise ApiError(400, "Invalid room code.")
+    norm_code = code.strip().upper()
+    with db() as conn:
+        row = conn.execute(
+            """SELECT id::text, code, name,
+                      GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int)
+               FROM rooms WHERE code=%s AND expires_at > NOW()""",
+            (norm_code,),
+        ).fetchone()
+        if not row:
+            raise ApiError(404, "Shared room not found or expired.")
+        conn.execute(
+            "INSERT INTO room_members (room_id, user_id, role) VALUES (%s, %s, 'member') "
+            "ON CONFLICT (room_id, user_id) DO NOTHING",
+            (str(row[0]), g.user_id),
+        )
+    return jsonify({"room": {"id": str(row[0]), "code": row[1], "name": row[2], "expires_in": int(row[3])}})
+
+
+@app.get("/api/rooms/<code>")
+@require_auth
+def get_room(code):
+    rate_limit("files", by_user=True)
+    ensure_schema()
+
+    with db() as conn:
+        room = _require_room_member(conn, code, g.user_id)
+        member_rows = conn.execute(
+            """SELECT u.id::text, u.email, rm.role
+               FROM room_members rm
+               JOIN users u ON u.id = rm.user_id
+               WHERE rm.room_id=%s
+               ORDER BY rm.joined_at ASC""",
+            (room["id"],),
+        ).fetchall()
+        up_rows = conn.execute(
+            """SELECT id::text, filename, file_size, page_count, position,
+                      COALESCE(uploaded_by_email, ''), user_id::text, created_at,
+                      GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int)
+               FROM uploaded_files
+               WHERE room_id=%s AND expires_at > NOW()
+               ORDER BY position ASC, created_at ASC""",
+            (room["id"],),
+        ).fetchall()
+        mg_rows = conn.execute(
+            """SELECT id::text, filename, file_size, page_count, created_at,
+                      GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int)
+               FROM merged_files
+               WHERE room_id=%s AND expires_at > NOW()
+               ORDER BY created_at DESC LIMIT 5""",
+            (room["id"],),
+        ).fetchall()
+
+    uploads = []
+    for r in up_rows:
+        created = r[7].isoformat() if hasattr(r[7], "isoformat") else str(r[7])
+        uploads.append(
+            {
+                "file_id": str(r[0]),
+                "filename": r[1],
+                "file_size": r[2],
+                "pages": r[3],
+                "position": int(r[4]),
+                "uploaded_by": r[5],
+                "uploaded_by_user_id": str(r[6]),
+                "created_at": created,
+                "expires_in": int(r[8]),
+            }
+        )
+
+    merged = []
+    for r in mg_rows:
+        created = r[4].isoformat() if hasattr(r[4], "isoformat") else str(r[4])
+        merged.append(
+            {
+                "merged_id": str(r[0]),
+                "filename": r[1],
+                "file_size": r[2],
+                "pages": r[3],
+                "created_at": created,
+                "expires_in": int(r[5]),
+            }
+        )
+
+    latest_merge = None
+    if merged:
+        top = merged[0]
+        dl_ttl = max(1, min(CACHE_TTL_SECONDS, top["expires_in"]))
+        token = None
+        try:
+            rd = cache()
+            cached_raw = rd.get(f"room_latest:{room['id']}")
+            if cached_raw:
+                info = json.loads(cached_raw)
+                if info.get("merged_id") == top["merged_id"] and info.get("token") and rd.exists(f"dl:{info['token']}"):
+                    token = info["token"]
+                    if "expires_at" in info:
+                        dl_ttl = max(1, min(CACHE_TTL_SECONDS, int(info["expires_at"] - time.time())))
+            if not token:
+                token = new_download_token(top["merged_id"], ttl=dl_ttl)
+                rd.setex(
+                    f"room_latest:{room['id']}",
+                    dl_ttl,
+                    json.dumps(
+                        {
+                            "merged_id": top["merged_id"],
+                            "token": token,
+                            "expires_at": int(time.time()) + dl_ttl,
+                        }
+                    ),
+                )
+        except (redis.RedisError, ApiError, ValueError, KeyError) as e:
+            emit(request_id=g.request_id, level="warn", msg="room latest token lookup failed", error=repr(e))
+            token = None
+
+        latest_merge = {
+            "merged_id": top["merged_id"],
+            "filename": top["filename"],
+            "pages": top["pages"],
+            "expires_in": dl_ttl,
+            "download_token": token,
+            "download_url": download_url(token) if token else None,
+        }
+
+    return jsonify(
+        {
+            "room": room,
+            "members": [{"user_id": str(m[0]), "email": m[1], "role": m[2]} for m in member_rows],
+            "uploads": uploads,
+            "merged": merged,
+            "latest_merge": latest_merge,
+        }
+    )
+
+
+@app.patch("/api/rooms/<code>/order")
+@require_auth
+def reorder_room_files(code):
+    rate_limit("rooms", by_user=True)
+    ensure_schema()
+
+    body = request.get_json(silent=True) or {}
+    raw_ids = body.get("file_ids")
+    if not isinstance(raw_ids, list) or not all(isinstance(i, str) and UUID_RE.match(i) for i in raw_ids):
+        raise ApiError(400, "'file_ids' must be a list of UUID strings.")
+    norm_ids = [str(uuid.UUID(i)) for i in dict.fromkeys(raw_ids)]
+
+    with db() as conn:
+        room = _require_room_member(conn, code, g.user_id)
+        for pos, fid in enumerate(norm_ids):
+            conn.execute(
+                "UPDATE uploaded_files SET position=%s WHERE id=%s AND room_id=%s",
+                (pos, fid, room["id"]),
+            )
+    return jsonify({"ok": True, "order": norm_ids})
+
+
 @app.get("/api/files")
 @require_auth
 def list_files():
@@ -684,7 +908,7 @@ def list_files():
             """SELECT id::text, filename, file_size, page_count, created_at,
                       GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int)
                FROM uploaded_files
-               WHERE user_id=%s AND expires_at > NOW()
+               WHERE user_id=%s AND room_id IS NULL AND expires_at > NOW()
                ORDER BY created_at ASC""",
             (g.user_id,),
         ).fetchall()
@@ -692,7 +916,7 @@ def list_files():
             """SELECT id::text, filename, file_size, page_count, created_at,
                       GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int)
                FROM merged_files
-               WHERE user_id=%s AND expires_at > NOW()
+               WHERE user_id=%s AND room_id IS NULL AND expires_at > NOW()
                ORDER BY created_at DESC LIMIT 10""",
             (g.user_id,),
         ).fetchall()
@@ -738,34 +962,72 @@ def upload():
     content_hash = hashlib.sha256(data).hexdigest()
     file_id = str(uuid.uuid4())
     filename = clean_filename(f.filename)
+    raw_room_code = (request.form.get("room_code") or "").strip()
 
+    room = None
+    next_pos = 0
     with db() as conn:
-        active_cnt, active_bytes = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM uploaded_files WHERE user_id=%s AND expires_at > NOW()",
-            (g.user_id,),
-        ).fetchone()
+        if raw_room_code:
+            room = _require_room_member(conn, raw_room_code, g.user_id)
+            active_cnt, active_bytes = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM uploaded_files "
+                "WHERE room_id=%s AND expires_at > NOW()",
+                (room["id"],),
+            ).fetchone()
+            next_pos = int(
+                conn.execute(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM uploaded_files "
+                    "WHERE room_id=%s AND expires_at > NOW()",
+                    (room["id"],),
+                ).fetchone()[0]
+            )
+            existing = conn.execute(
+                "SELECT s3_key FROM uploaded_files WHERE room_id=%s AND content_hash=%s AND expires_at > NOW() "
+                "ORDER BY expires_at DESC LIMIT 1",
+                (room["id"], content_hash),
+            ).fetchone()
+        else:
+            active_cnt, active_bytes = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM uploaded_files "
+                "WHERE user_id=%s AND room_id IS NULL AND expires_at > NOW()",
+                (g.user_id,),
+            ).fetchone()
+            existing = conn.execute(
+                "SELECT s3_key FROM uploaded_files WHERE user_id=%s AND room_id IS NULL "
+                "AND content_hash=%s AND expires_at > NOW() ORDER BY expires_at DESC LIMIT 1",
+                (g.user_id, content_hash),
+            ).fetchone()
+
         if int(active_cnt) >= MAX_USER_ACTIVE_FILES:
             raise ApiError(429, f"Active upload limit reached ({MAX_USER_ACTIVE_FILES} files). Remove old files first.")
         if int(active_bytes) + len(data) > MAX_USER_ACTIVE_BYTES:
             raise ApiError(413, "Active storage quota (100MB) exceeded. Remove old files first.")
 
-        existing = conn.execute(
-            "SELECT s3_key FROM uploaded_files WHERE user_id=%s AND content_hash=%s AND expires_at > NOW() "
-            "ORDER BY expires_at DESC LIMIT 1",
-            (g.user_id, content_hash),
-        ).fetchone()
-
     uploaded_new_s3 = existing is None
-    s3_key = existing[0] if existing else f"uploads/{g.user_id}/{file_id}.pdf"
+    prefix = f"room-{room['id']}" if room else g.user_id
+    s3_key = existing[0] if existing else f"uploads/{prefix}/{file_id}.pdf"
     if uploaded_new_s3:
         s3_put_pdf(s3_key, data)
     try:
         with db() as conn:
             conn.execute(
                 """INSERT INTO uploaded_files
-                   (id, user_id, filename, file_size, page_count, content_hash, s3_key, expires_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))""",
-                (file_id, g.user_id, filename, len(data), pages, content_hash, s3_key, UPLOAD_TTL_SECONDS),
+                   (id, user_id, room_id, position, uploaded_by_email, filename,
+                    file_size, page_count, content_hash, s3_key, expires_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))""",
+                (
+                    file_id,
+                    g.user_id,
+                    room["id"] if room else None,
+                    next_pos,
+                    g.user_email,
+                    filename,
+                    len(data),
+                    pages,
+                    content_hash,
+                    s3_key,
+                    UPLOAD_TTL_SECONDS,
+                ),
             )
     except Exception:
         if uploaded_new_s3:
@@ -776,7 +1038,12 @@ def upload():
         raise
     g.file_count = 1
     maybe_cleanup()
-    return jsonify({"file_id": file_id, "filename": filename, "pages": pages, "expires_in": UPLOAD_TTL_SECONDS}), 201
+    resp_body = {"file_id": file_id, "filename": filename, "pages": pages, "expires_in": UPLOAD_TTL_SECONDS}
+    if room:
+        resp_body["room_code"] = room["code"]
+        resp_body["position"] = next_pos
+        resp_body["uploaded_by"] = g.user_email
+    return jsonify(resp_body), 201
 
 
 @app.delete("/api/upload/<file_id>")
@@ -790,10 +1057,25 @@ def delete_upload(file_id):
     norm_id = str(uuid.UUID(file_id))
 
     with db() as conn:
-        row = conn.execute(
-            "DELETE FROM uploaded_files WHERE id=%s AND user_id=%s RETURNING s3_key",
-            (norm_id, g.user_id),
+        info = conn.execute(
+            "SELECT user_id::text, room_id::text, s3_key FROM uploaded_files WHERE id=%s",
+            (norm_id,),
         ).fetchone()
+        if not info:
+            raise ApiError(404, "Uploaded file not found.")
+        owner_id, room_id, _ = info
+        if room_id is None:
+            if owner_id != g.user_id:
+                raise ApiError(404, "Uploaded file not found.")
+        else:
+            is_member = conn.execute(
+                "SELECT 1 FROM room_members WHERE room_id=%s AND user_id=%s",
+                (room_id, g.user_id),
+            ).fetchone()
+            if not is_member:
+                raise ApiError(404, "Uploaded file not found.")
+
+        row = conn.execute("DELETE FROM uploaded_files WHERE id=%s RETURNING s3_key", (norm_id,)).fetchone()
         if not row:
             raise ApiError(404, "Uploaded file not found.")
         still_used = conn.execute("SELECT 1 FROM uploaded_files WHERE s3_key=%s LIMIT 1", (row[0],)).fetchone()
@@ -861,9 +1143,18 @@ def merge():
 
     body = request.get_json(silent=True) or {}
     entries, source_hash, is_structured, custom_filename = _parse_merge_request(body)
+    raw_room_code = body.get("room_code")
+    if raw_room_code is not None and not isinstance(raw_room_code, str):
+        raise ApiError(400, "'room_code' must be a string.")
+
+    room = None
+    if raw_room_code and raw_room_code.strip():
+        with db() as conn:
+            room = _require_room_member(conn, raw_room_code.strip(), g.user_id)
+
     ids = [fid for fid, _ in entries]
     g.file_count = len(ids)
-    cache_key = f"merge:{g.user_id}:{source_hash}"
+    cache_key = f"merge:room:{room['id']}:{source_hash}" if room else f"merge:{g.user_id}:{source_hash}"
     r = None
     cached = None
     try:
@@ -885,6 +1176,18 @@ def merge():
                 info["token"] = token
                 info["expires_at"] = int(time.time()) + ttl_left
                 r.setex(cache_key, ttl_left, json.dumps(info))
+            if room:
+                r.setex(
+                    f"room_latest:{room['id']}",
+                    ttl_left,
+                    json.dumps(
+                        {
+                            "merged_id": info["merged_file_id"],
+                            "token": token,
+                            "expires_at": int(time.time()) + ttl_left,
+                        }
+                    ),
+                )
             g.cache_hit = True
             return jsonify(
                 {
@@ -910,24 +1213,40 @@ def merge():
     ttl = CACHE_TTL_SECONDS
     keys = {}
     resolved_entries = []
+    merged_filename = custom_filename or f"merged-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.pdf"
     with db() as conn:
-        # 2) Neon-level dedupe (scoped per user; survives Layerbase TTL expiry)
-        row = conn.execute(
-            "SELECT id, page_count, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int) "
-            "FROM merged_files WHERE user_id=%s AND source_hash=%s AND expires_at > NOW()",
-            (g.user_id, source_hash),
-        ).fetchone()
+        # 2) Neon-level dedupe (scoped per room or per user; survives Layerbase TTL expiry)
+        if room:
+            row = conn.execute(
+                "SELECT id, page_count, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int) "
+                "FROM merged_files WHERE room_id=%s AND source_hash=%s AND expires_at > NOW()",
+                (room["id"], source_hash),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, page_count, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int) "
+                "FROM merged_files WHERE user_id=%s AND room_id IS NULL AND source_hash=%s AND expires_at > NOW()",
+                (g.user_id, source_hash),
+            ).fetchone()
+
         if row and row[2] >= MIN_REUSE_TTL_SECONDS:
             merged_id, pages = str(row[0]), row[1]
             ttl = min(CACHE_TTL_SECONDS, int(row[2]))
         else:
-            # Validate ownership, presence, total size, & selected pages before downloading blobs from S3
+            # Validate ownership/room membership, presence, size, & selected pages before reading from S3
             unique_ids = list(set(ids))
-            meta = conn.execute(
-                "SELECT id::text, file_size, page_count, s3_key FROM uploaded_files "
-                "WHERE user_id=%s AND id = ANY(%s::uuid[]) AND expires_at > NOW()",
-                (g.user_id, unique_ids),
-            ).fetchall()
+            if room:
+                meta = conn.execute(
+                    "SELECT id::text, file_size, page_count, s3_key FROM uploaded_files "
+                    "WHERE room_id=%s AND id = ANY(%s::uuid[]) AND expires_at > NOW()",
+                    (room["id"], unique_ids),
+                ).fetchall()
+            else:
+                meta = conn.execute(
+                    "SELECT id::text, file_size, page_count, s3_key FROM uploaded_files "
+                    "WHERE user_id=%s AND room_id IS NULL AND id = ANY(%s::uuid[]) AND expires_at > NOW()",
+                    (g.user_id, unique_ids),
+                ).fetchall()
             sizes = {m[0]: m[1] for m in meta}
             page_counts = {m[0]: m[2] for m in meta}
             keys = {m[0]: m[3] for m in meta}
@@ -957,10 +1276,9 @@ def merge():
                 if total_selected_pages > MAX_MERGE_TOTAL_PAGES:
                     raise ApiError(413, f"Combined page count exceeds the {MAX_MERGE_TOTAL_PAGES}-page limit.")
                 if row:
-                    # Near-expired row (< MIN_REUSE_TTL_SECONDS left): clear so fresh merge inserts cleanly
                     near_exp = conn.execute(
-                        "DELETE FROM merged_files WHERE id=%s AND user_id=%s RETURNING s3_key",
-                        (row[0], g.user_id),
+                        "DELETE FROM merged_files WHERE id=%s RETURNING s3_key",
+                        (row[0],),
                     ).fetchone()
                     if near_exp:
                         try:
@@ -1007,17 +1325,24 @@ def merge():
         del blobs, readers
 
         merged_id = str(uuid.uuid4())
-        merged_filename = custom_filename or f"merged-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.pdf"
-        merged_key = f"merged/{g.user_id}/{merged_id}.pdf"
+        merged_prefix = f"room-{room['id']}" if room else g.user_id
+        merged_key = f"merged/{merged_prefix}/{merged_id}.pdf"
         s3_put_pdf(merged_key, merged, download_name=merged_filename)
 
         try:
             with db() as conn:
-                expired = conn.execute(
-                    "DELETE FROM merged_files WHERE user_id=%s AND source_hash=%s AND expires_at <= NOW() "
-                    "RETURNING s3_key",
-                    (g.user_id, source_hash),
-                ).fetchone()
+                if room:
+                    expired = conn.execute(
+                        "DELETE FROM merged_files WHERE room_id=%s AND source_hash=%s AND expires_at <= NOW() "
+                        "RETURNING s3_key",
+                        (room["id"], source_hash),
+                    ).fetchone()
+                else:
+                    expired = conn.execute(
+                        "DELETE FROM merged_files WHERE user_id=%s AND room_id IS NULL "
+                        "AND source_hash=%s AND expires_at <= NOW() RETURNING s3_key",
+                        (g.user_id, source_hash),
+                    ).fetchone()
                 if expired:
                     try:
                         s3_delete_keys([expired[0]])
@@ -1028,29 +1353,56 @@ def merge():
                             msg="expired s3 cleanup failed",
                             error=repr(cleanup_err),
                         )
-                ins = conn.execute(
-                    """INSERT INTO merged_files
-                       (id, user_id, source_hash, filename, file_size, page_count, s3_key, expires_at)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))
-                       ON CONFLICT (user_id, source_hash) DO NOTHING RETURNING id""",
-                    (
-                        merged_id,
-                        g.user_id,
-                        source_hash,
-                        merged_filename,
-                        len(merged),
-                        pages,
-                        merged_key,
-                        MERGED_TTL_SECONDS,
-                    ),
-                ).fetchone()
-                if ins is None:  # concurrent request won the race
-                    won = conn.execute(
-                        "SELECT id, page_count FROM merged_files WHERE user_id=%s AND source_hash=%s",
-                        (g.user_id, source_hash),
+                if room:
+                    ins = conn.execute(
+                        """INSERT INTO merged_files
+                           (id, user_id, room_id, source_hash, filename, file_size, page_count, s3_key, expires_at)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))
+                           ON CONFLICT (room_id, source_hash) WHERE room_id IS NOT NULL DO NOTHING RETURNING id""",
+                        (
+                            merged_id,
+                            g.user_id,
+                            room["id"],
+                            source_hash,
+                            merged_filename,
+                            len(merged),
+                            pages,
+                            merged_key,
+                            MERGED_TTL_SECONDS,
+                        ),
                     ).fetchone()
-                    merged_id, pages = str(won[0]), won[1]
-                    s3_delete_keys([merged_key])
+                    if ins is None:
+                        won = conn.execute(
+                            "SELECT id, page_count FROM merged_files WHERE room_id=%s AND source_hash=%s",
+                            (room["id"], source_hash),
+                        ).fetchone()
+                        merged_id, pages = str(won[0]), won[1]
+                        s3_delete_keys([merged_key])
+                else:
+                    ins = conn.execute(
+                        """INSERT INTO merged_files
+                           (id, user_id, room_id, source_hash, filename, file_size, page_count, s3_key, expires_at)
+                           VALUES (%s, %s, NULL, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))
+                           ON CONFLICT (user_id, source_hash) DO NOTHING RETURNING id""",
+                        (
+                            merged_id,
+                            g.user_id,
+                            source_hash,
+                            merged_filename,
+                            len(merged),
+                            pages,
+                            merged_key,
+                            MERGED_TTL_SECONDS,
+                        ),
+                    ).fetchone()
+                    if ins is None:
+                        won = conn.execute(
+                            "SELECT id, page_count FROM merged_files WHERE user_id=%s AND room_id IS NULL "
+                            "AND source_hash=%s",
+                            (g.user_id, source_hash),
+                        ).fetchone()
+                        merged_id, pages = str(won[0]), won[1]
+                        s3_delete_keys([merged_key])
         except Exception:
             try:
                 s3_delete_keys([merged_key])
@@ -1075,6 +1427,18 @@ def merge():
             "expires_at": int(time.time()) + ttl,
         }
         r.setex(cache_key, ttl, json.dumps(payload))
+        if room:
+            r.setex(
+                f"room_latest:{room['id']}",
+                ttl,
+                json.dumps(
+                    {
+                        "merged_id": merged_id,
+                        "token": token,
+                        "expires_at": int(time.time()) + ttl,
+                    }
+                ),
+            )
     except (redis.RedisError, ApiError) as e:
         emit(request_id=g.request_id, level="warn", msg="redis cache write failed", error=repr(e))
     maybe_cleanup()
@@ -1104,16 +1468,26 @@ def download(token):
 
     with db() as conn:
         row = conn.execute(
-            "SELECT user_id::text, filename, s3_key FROM merged_files WHERE id=%s AND expires_at > NOW()",
+            "SELECT user_id::text, room_id::text, filename, s3_key "
+            "FROM merged_files WHERE id=%s AND expires_at > NOW()",
             (merged_id,),
         ).fetchone()
-    if not row:
-        raise ApiError(410, "The merged file is no longer available.")
-    if row[0] != g.user_id:
-        raise ApiError(404, "Merged file not found.")
+        if not row:
+            raise ApiError(410, "The merged file is no longer available.")
+        owner_id, room_id, fname, s3_key = row
+        if room_id is None:
+            if owner_id != g.user_id:
+                raise ApiError(404, "Merged file not found.")
+        else:
+            is_member = conn.execute(
+                "SELECT 1 FROM room_members WHERE room_id=%s AND user_id=%s",
+                (room_id, g.user_id),
+            ).fetchone()
+            if not is_member:
+                raise ApiError(404, "Merged file not found.")
 
     inline = request.args.get("inline") == "1"
-    url = s3_presigned_download_url(row[2], row[1], inline=inline)
+    url = s3_presigned_download_url(s3_key, fname, inline=inline)
     resp = redirect(url, code=302)
     resp.headers["Cache-Control"] = "no-store"
     return resp
