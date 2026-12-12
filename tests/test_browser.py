@@ -409,3 +409,135 @@ def test_issue70_preview_select_reorder_and_merge(live_url):
             await browser.close()
 
     asyncio.run(_run())
+
+
+@pytest.mark.browser
+def test_frontend_enhancements_tooltips_spinner_dups_shortcuts_and_404(live_url):
+    from playwright.async_api import async_playwright
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+
+            counter = {"n": 0}
+            gate_first = asyncio.Event()
+            merge_calls = []
+
+            async def handle_upload(route):
+                counter["n"] += 1
+                n = counter["n"]
+                if n == 1:
+                    await gate_first.wait()
+                await route.fulfill(
+                    status=201,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "file_id": f"00000000-0000-4000-8000-00000000000{n}",
+                            "filename": f"doc{n}.pdf",
+                            "pages": 2,
+                            "expires_in": 3600,
+                        }
+                    ),
+                )
+
+            async def handle_merge(route):
+                merge_calls.append(route.request.post_data_json)
+                if len(merge_calls) == 1:
+                    await route.fulfill(
+                        status=404,
+                        content_type="application/json",
+                        body=json.dumps({"error": "Uploaded file expired."}),
+                    )
+                    return
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "download_token": "tokcustom",
+                            "download_url": "/api/download/tokcustom",
+                            "pages": 4,
+                            "cached": False,
+                            "expires_in": 900,
+                        }
+                    ),
+                )
+
+            await page.route("**/api/upload", handle_upload)
+            await page.route("**/api/merge", handle_merge)
+            await page.goto(live_url)
+
+            # #23 idle beforeunload does not cancel
+            assert await page.evaluate("window.dispatchEvent(new Event('beforeunload', {cancelable: true}))") is True
+
+            drop_file_js = """(name) => {
+                const dt = new DataTransfer();
+                const opts = { type: "application/pdf", lastModified: 1700000000000 };
+                dt.items.add(new File(["%PDF-1.4\\n%test\\n"], name, opts));
+                const drop = document.getElementById("drop");
+                const ev = new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt });
+                drop.dispatchEvent(ev);
+            }"""
+
+            # #21 uploading class + #19 tooltip title + #23 active beforeunload guard
+            long_name = "very-long-quarterly-financial-statement-report-2026.pdf"
+            await page.evaluate(drop_file_js, long_name)
+            await page.locator(".item.uploading").wait_for(state="visible", timeout=3000)
+            assert await page.locator(".item .name").first.get_attribute("title") == long_name
+            assert await page.evaluate("window.dispatchEvent(new Event('beforeunload', {cancelable: true}))") is False
+            gate_first.set()
+            await page.locator(".item.done").first.wait_for(timeout=3000)
+
+            # #22 duplicate file warning keeps merge possible without failing upload
+            await page.evaluate(drop_file_js, long_name)
+            await page.locator(".item.done").nth(1).wait_for(timeout=3000)
+            assert "already in the list" in await page.locator("#status-text").inner_text()
+
+            # #25 Delete key on a third focused item removes it
+            await page.set_input_files("#picker", [make_file_payload("extra.pdf")])
+            await page.locator(".item.done").nth(2).wait_for(timeout=3000)
+            assert await page.locator(".item").count() == 3
+            await page.locator(".item").nth(2).focus()
+            await page.keyboard.press("Delete")
+            assert await page.locator(".item").count() == 2
+
+            # #20 custom filename + #24 /api/merge 404 marks items expired
+            await page.locator("#output-name").fill("custom-bundle.pdf")
+            await page.locator("#merge").click()
+            await page.locator("#expired-prompt").wait_for(state="visible", timeout=3000)
+            assert await page.locator(".item.expired").count() == 2
+            assert await page.locator("#merge").is_disabled()
+            assert merge_calls[0]["filename"] == "custom-bundle.pdf"
+
+            # Re-upload and trigger merge with Ctrl+Enter (#25)
+            await page.locator("#reupload-all").click()
+            await page.locator(".item.done").nth(1).wait_for(timeout=5000)
+            await page.locator("#output-name").focus()
+            await page.keyboard.press("Control+Enter")
+            await page.locator("#download").wait_for(state="visible", timeout=3000)
+            assert merge_calls[1]["filename"] == "custom-bundle.pdf"
+
+            # Merged PDF preview modal opens with inline=1 URL and closes cleanly
+            await page.locator("#preview-merged").wait_for(state="visible", timeout=3000)
+            await page.route(
+                "**/api/download/tokcustom?inline=1",
+                lambda r: r.fulfill(status=200, content_type="text/html", body="<p>preview</p>"),
+            )
+            await page.locator("#preview-merged").click()
+            await page.locator("#merged-preview-modal").wait_for(state="visible", timeout=3000)
+            assert "custom-bundle.pdf" in await page.locator("#merged-preview-subtitle").inner_text()
+            assert "4 pages" in await page.locator("#merged-preview-subtitle").inner_text()
+            assert (
+                await page.locator("#merged-preview-frame").get_attribute("src") == "/api/download/tokcustom?inline=1"
+            )
+            assert await page.locator("#merged-open-tab").get_attribute("href") == "/api/download/tokcustom?inline=1"
+            assert await page.locator("#merged-modal-download").get_attribute("href") == "/api/download/tokcustom"
+            await page.keyboard.press("Escape")
+            assert await page.locator("#merged-preview-modal").is_hidden()
+            assert await page.locator("#merged-preview-frame").get_attribute("src") is None
+
+            await browser.close()
+
+    asyncio.run(_run())

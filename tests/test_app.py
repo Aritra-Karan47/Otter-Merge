@@ -81,6 +81,7 @@ class FakeS3:
     def __init__(self):
         self.objects = {}
         self.last_modified = {}
+        self.presigned_calls = []
 
     def put_object(self, Bucket, Key, Body, **_kwargs):
         self.objects[(Bucket, Key)] = bytes(Body)
@@ -116,6 +117,7 @@ class FakeS3:
         return res
 
     def generate_presigned_url(self, _op, Params, ExpiresIn):
+        self.presigned_calls.append(dict(Params))
         return f"https://s3.example.test/{Params['Bucket']}/{Params['Key']}?expires={ExpiresIn}"
 
     def head_bucket(self, Bucket):
@@ -362,6 +364,13 @@ def test_merge_and_download_flow(env):
     assert dl.status_code == 302
     assert dl.headers["Cache-Control"] == "no-store"
     assert "https://s3.example.test/test-bucket/merged/" in dl.headers["Location"]
+    assert fake_s3.presigned_calls[-1]["ResponseContentDisposition"].startswith("attachment;")
+
+    # Inline preview redirects to presigned S3 URL with inline disposition
+    pv = client.get(f"{j2['download_url']}?inline=1", follow_redirects=False)
+    assert pv.status_code == 302
+    assert pv.headers["Cache-Control"] == "no-store"
+    assert fake_s3.presigned_calls[-1]["ResponseContentDisposition"].startswith("inline;")
 
     # Verify merged PDF pages in FakeS3 match combined pages
     merged_id = fake_redis.get(f"dl:{j2['download_token']}")

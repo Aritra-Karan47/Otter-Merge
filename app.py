@@ -305,15 +305,16 @@ def s3_delete_keys(keys):
     return failed
 
 
-def s3_presigned_download_url(key, download_name, expires_in=PRESIGNED_URL_TTL_SECONDS):
+def s3_presigned_download_url(key, download_name, expires_in=PRESIGNED_URL_TTL_SECONDS, inline=False):
     safe_name = clean_filename(download_name).replace('"', "")
+    disposition = "inline" if inline else "attachment"
     return s3().generate_presigned_url(
         "get_object",
         Params={
             "Bucket": AWS_BUCKET,
             "Key": key,
             "ResponseContentType": "application/pdf",
-            "ResponseContentDisposition": f'attachment; filename="{safe_name}"',
+            "ResponseContentDisposition": f'{disposition}; filename="{safe_name}"',
         },
         ExpiresIn=expires_in,
     )
@@ -773,7 +774,8 @@ def download(token):
     if not row:
         raise ApiError(410, "The merged file is no longer available.")
 
-    url = s3_presigned_download_url(row[1], row[0])
+    inline = request.args.get("inline") == "1"
+    url = s3_presigned_download_url(row[1], row[0], inline=inline)
     resp = redirect(url, code=302)
     resp.headers["Cache-Control"] = "no-store"
     return resp
