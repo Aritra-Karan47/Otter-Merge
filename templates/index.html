@@ -12,45 +12,49 @@
       --tint: rgba(6, 72, 29, 0.35); --bad: #ff7b72; --ok: #3dc273;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-    .wrap { max-width: 640px; margin: 0 auto; padding: 32px 16px 64px; }
-    .head { display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 24px; }
-    .head-brand { display: flex; gap: 14px; align-items: center; min-width: 0; }
-    .auth-bar { display: flex; align-items: center; gap: 8px; }
-    .auth-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+    .wrap { max-width: 720px; margin: 0 auto; padding: 36px 20px 72px; }
+    .head { display: flex; gap: 16px; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+    .head-brand { display: flex; gap: 12px; align-items: center; min-width: 0; flex: 1; }
+    .auth-bar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .auth-group { display: flex; align-items: center; gap: 8px; }
     .auth-group[hidden] { display: none; }
-    .user-pill { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .84rem; color: var(--muted); padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); }
+    .user-pill { max-width: 185px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .84rem; color: var(--muted); padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); }
     .auth-card { max-width: 420px; }
     .auth-tabs { display: flex; gap: 8px; }
     .auth-form { display: flex; flex-direction: column; gap: 10px; }
     .auth-field { display: flex; flex-direction: column; gap: 4px; font-size: .88rem; color: var(--muted); }
     .auth-field input { padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: .95rem; }
     .auth-field input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-    .room-bar { margin-bottom: 16px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
-    .room-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .room-bar { margin-bottom: 16px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+    .room-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .room-row[hidden] { display: none; }
-    .room-join { display: flex; gap: 8px; align-items: center; flex: 1; justify-content: flex-end; min-width: 210px; }
-    .room-join input { flex: 1; max-width: 210px; min-width: 120px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: .88rem; text-transform: uppercase; }
+    .room-join { display: flex; gap: 8px; align-items: center; flex: 1; justify-content: flex-end; min-width: 220px; }
+    .room-join input { flex: 1; max-width: 220px; min-width: 120px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: .88rem; text-transform: uppercase; letter-spacing: .04em; }
     .room-join input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-    .room-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .room-badge { font-size: .9rem; color: var(--ink); }
-    .room-badge strong { color: var(--accent); letter-spacing: .05em; }
+    .room-info { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .room-badge { display: inline-flex; align-items: center; gap: 7px; font-size: .88rem; color: var(--muted); }
+    .room-badge strong { padding: 3px 9px; border-radius: 6px; background: var(--tint); border: 1px solid var(--line); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .86rem; color: var(--accent); letter-spacing: .06em; }
     .room-meta { font-size: .84rem; color: var(--muted); }
+    .room-meta::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; }
     .room-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    .logo { width: 48px; height: 48px; border-radius: 10px; object-fit: contain; }
-    h1 { margin: 0; font-size: 1.5rem; }
-    .sub { margin: 2px 0 0; color: var(--muted); }
-    .drop { position: relative; display: flex; flex-direction: column; gap: 2px; align-items: center; padding: 28px 16px; text-align: center; background: var(--card); border: 2px dashed var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s, background-color .15s; }
+    .logo { width: 46px; height: 46px; border-radius: 10px; object-fit: contain; flex-shrink: 0; }
+    h1 { margin: 0; font-size: 1.45rem; line-height: 1.2; letter-spacing: -.01em; }
+    .sub { margin: 2px 0 0; color: var(--muted); font-size: .9rem; }
+    .drop { position: relative; display: flex; flex-direction: column; gap: 4px; align-items: center; padding: 28px 20px; text-align: center; background: var(--card); border: 2px dashed var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s, background-color .15s; }
     .drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent); background: var(--tint); }
     .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .drop-icon { width: 28px; height: 28px; color: var(--accent); margin-bottom: 2px; pointer-events: none; }
     .drop strong, .drop span { pointer-events: none; }
-    .drop span { color: var(--muted); font-size: .9rem; }
+    .drop strong { font-size: 1rem; }
+    .drop span { color: var(--muted); font-size: .86rem; }
     .list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; }
-    .item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; cursor: grab; transition: border-color .15s, background-color .15s, opacity .15s; }
+    .item { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; cursor: grab; transition: border-color .15s, background-color .15s, opacity .15s; }
+    .item:hover { border-color: rgba(35, 232, 122, 0.45); }
     .item.dragging { opacity: .45; cursor: grabbing; }
     .item.drag-over { border-color: var(--accent); background: var(--tint); }
-    .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .item .meta { display: block; font-size: .8rem; color: var(--muted); }
+    .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: .95rem; }
+    .item .meta { display: block; font-size: .8rem; font-weight: 400; color: var(--muted); margin-top: 2px; line-height: 1.4; }
     .item.error .meta, .item.expired .meta { color: var(--bad); }
     .item.expired { border-color: rgba(255, 123, 114, 0.55); }
     .item.uploading { border-color: var(--accent); background: rgba(35, 232, 122, 0.06); }
@@ -59,10 +63,10 @@
     @keyframes spin { to { transform: rotate(360deg); } }
     .item.done .meta { color: var(--ok); }
     .item:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-    .item button { width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer; font-size: 1rem; flex-shrink: 0; }
-    .item button.reupload { width: auto; padding: 0 10px; font-size: .85rem; font-weight: 600; border-color: rgba(255, 123, 114, 0.6); color: var(--bad); }
-    .item button.retry { width: auto; padding: 0 10px; font-size: .85rem; font-weight: 600; border-color: var(--accent); color: var(--accent); }
-    .item button.pages-btn { width: auto; padding: 0 10px; font-size: .85rem; font-weight: 600; border-color: var(--line); color: var(--ink); }
+    .item button { width: 34px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--ink); cursor: pointer; font-size: .95rem; flex-shrink: 0; transition: border-color .15s, background-color .15s; }
+    .item button.reupload { width: auto; padding: 0 12px; font-size: .84rem; font-weight: 600; border-color: rgba(255, 123, 114, 0.6); color: var(--bad); }
+    .item button.retry { width: auto; padding: 0 12px; font-size: .84rem; font-weight: 600; border-color: var(--accent); color: var(--accent); }
+    .item button.pages-btn { width: auto; padding: 0 12px; font-size: .84rem; font-weight: 600; border-color: var(--line); color: var(--ink); }
     .item button:hover:not(:disabled) { border-color: var(--accent); background: var(--tint); color: var(--ink); }
     .item button:disabled { opacity: .35; cursor: default; }
     .modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(1, 1, 1, 0.82); }
@@ -96,7 +100,7 @@
     .page-moves button { width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; font-size: .8rem; }
     .page-moves button:hover:not(:disabled) { border-color: var(--accent); background: var(--tint); }
     .page-moves button:disabled { opacity: .35; cursor: default; }
-    .summary { margin: 10px 0 0; font-size: .88rem; color: var(--muted); }
+    .summary { margin: 0; font-size: .86rem; color: var(--muted); }
     .summary.error { color: var(--bad); }
     .summary[hidden] { display: none; }
     .prompt { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 10px 12px; background: rgba(255, 123, 114, 0.1); border: 1px solid rgba(255, 123, 114, 0.45); border-radius: 10px; font-size: .9rem; }
@@ -104,38 +108,44 @@
     .prompt button { padding: 6px 12px; border: 1px solid rgba(255, 123, 114, 0.6); border-radius: 8px; background: transparent; color: var(--bad); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
     .prompt button:hover:not(:disabled) { border-color: var(--accent); color: var(--ink); background: var(--tint); }
     .prompt button:disabled { opacity: .45; cursor: not-allowed; }
-    .empty { color: var(--muted); text-align: center; margin: 16px 0 0; }
-    .output-row { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
-    .output-row label { font-size: .9rem; color: var(--muted); white-space: nowrap; }
-    .output-row input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); font: inherit; font-size: .95rem; }
+    .empty { color: var(--muted); text-align: center; margin: 16px 0 0; font-size: .92rem; }
+    .merge-panel { margin-top: 16px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 12px; }
+    .merge-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .output-row { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 220px; }
+    .output-row label { font-size: .86rem; color: var(--muted); white-space: nowrap; }
+    .output-row input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font: inherit; font-size: .92rem; }
     .output-row input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
     .output-row input:disabled { opacity: .45; cursor: not-allowed; }
-    .actions { display: flex; gap: 10px; margin-top: 12px; }
-    #merge, .download { padding: 10px 20px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-block; transition: background-color .15s; }
+    .actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+    #merge, .download { padding: 9px 18px; border: 0; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font: inherit; font-size: .92rem; font-weight: 600; line-height: 1.4; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; transition: background-color .15s; }
     #merge:hover:not(:disabled), .download:hover { background: var(--accent-hover); }
     #merge:disabled { opacity: .45; cursor: not-allowed; }
-    .ghost { padding: 10px 16px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
+    .ghost { padding: 9px 16px; border: 1px solid var(--line); border-radius: 9px; background: transparent; color: var(--ink); font: inherit; font-size: .92rem; font-weight: 500; line-height: 1.4; cursor: pointer; transition: border-color .15s, background-color .15s; }
     .ghost:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--tint); }
     .ghost:disabled { opacity: .45; cursor: not-allowed; }
-    .status { min-height: 1.5em; color: var(--muted); }
+    .status { min-height: 1.4em; margin: 14px 0 0; font-size: .9rem; color: var(--muted); }
     .status.warn { color: #f0b429; }
     .status.error { color: var(--bad); }
-    .result-actions { display: flex; gap: 10px; align-items: center; margin-top: 4px; }
+    .result-actions { display: flex; gap: 10px; align-items: center; margin-top: 10px; padding: 12px 14px; background: rgba(35, 232, 122, 0.06); border: 1px solid var(--line); border-radius: 12px; }
     .result-actions[hidden], .download[hidden], #preview-merged[hidden], .empty[hidden] { display: none; }
     .modal-card-wide { max-width: 880px; height: 86vh; }
     .modal-head-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .modal-head-actions a.btn-sm { text-decoration: none; display: inline-block; }
     .merged-frame { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: 10px; background: #111; }
     button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-    @media (max-width: 480px) {
-      .wrap { padding: 20px 12px 48px; }
-      .head { gap: 10px; margin-bottom: 18px; }
+    @media (max-width: 560px) {
+      .wrap { padding: 20px 14px 48px; }
+      .head { flex-direction: column; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+      .auth-bar { width: 100%; }
       .logo { width: 40px; height: 40px; }
+      .room-join { width: 100%; min-width: 0; }
+      .room-join input { max-width: none; }
       .item { flex-wrap: wrap; gap: 8px; }
       .item .name { flex: 1 1 100%; }
       .item .meta { white-space: normal; }
-      .output-row { flex-direction: column; align-items: stretch; gap: 6px; }
-      .actions, .result-actions { flex-wrap: wrap; }
+      .merge-controls { flex-direction: column; align-items: stretch; }
+      .output-row { flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; }
+      .actions, .result-actions { flex-wrap: wrap; width: 100%; }
       .actions button, .actions a, .result-actions button, .result-actions a { flex: 1 1 auto; text-align: center; }
       .prompt { flex-direction: column; align-items: flex-start; }
       .modal-card { padding: 14px; max-height: 92vh; }
@@ -187,27 +197,35 @@
 
     <label class="drop" id="drop" for="picker">
       <input id="picker" type="file" accept="application/pdf,.pdf" multiple>
+      <svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="17 8 12 3 7 8"/>
+        <line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
       <strong>Choose PDF files</strong>
-      <span>Up to 10 files, 4MB each</span>
+      <span>Drag &amp; drop or browse · Up to 10 files, 4MB each</span>
     </label>
 
     <ul id="list" class="list" aria-live="polite"></ul>
-    <p id="summary" class="summary" role="status" hidden></p>
     <p id="empty" class="empty">No files yet. Choose PDFs to get started.</p>
     <div id="expired-prompt" class="prompt" role="alert" hidden>
       <span id="expired-msg"></span>
       <button id="reupload-all" type="button">Re-upload expired</button>
     </div>
 
-    <div class="output-row">
-      <label for="output-name">Merged filename</label>
-      <input id="output-name" type="text" placeholder="merged.pdf" autocomplete="off" spellcheck="false" maxlength="120">
-    </div>
-
-    <div class="actions">
-      <button id="merge" type="button" disabled>Merge PDFs</button>
-      <button id="clear" type="button" class="ghost" disabled>Clear all</button>
-    </div>
+    <section class="merge-panel" aria-label="Merge settings and actions">
+      <p id="summary" class="summary" role="status" hidden></p>
+      <div class="merge-controls">
+        <div class="output-row">
+          <label for="output-name">Merged filename</label>
+          <input id="output-name" type="text" placeholder="merged.pdf" autocomplete="off" spellcheck="false" maxlength="120">
+        </div>
+        <div class="actions">
+          <button id="merge" type="button" disabled>Merge PDFs</button>
+          <button id="clear" type="button" class="ghost" disabled>Clear all</button>
+        </div>
+      </div>
+    </section>
 
     <p id="status" class="status" role="status"><span id="status-text"></span><span id="countdown" aria-live="off"></span></p>
     <div id="result-actions" class="result-actions" hidden>
