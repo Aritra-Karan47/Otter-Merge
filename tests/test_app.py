@@ -363,11 +363,20 @@ class FakeConn:
             ]
             return FakeResult(out)
 
-        if norm.startswith("SELECT user_id::text, room_id::text, s3_key FROM uploaded_files WHERE id=%s"):
+        if norm.startswith("SELECT user_id::text, room_id::text, s3_key, filename FROM uploaded_files WHERE id=%s"):
             fid = params[0]
             row = self.state.uploaded.get(fid)
-            if row:
-                return FakeResult([(row.get("user_id", self.state.default_user_id), row.get("room_id"), row["s3_key"])])
+            if row and ("expires_at > NOW()" not in norm or row["expires_at"] > now):
+                return FakeResult(
+                    [
+                        (
+                            row.get("user_id", self.state.default_user_id),
+                            row.get("room_id"),
+                            row["s3_key"],
+                            row["filename"],
+                        )
+                    ]
+                )
             return FakeResult([])
 
         if norm.startswith("DELETE FROM uploaded_files WHERE id=%s RETURNING s3_key"):

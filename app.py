@@ -1046,35 +1046,57 @@ def upload():
     return jsonify(resp_body), 201
 
 
+def _authorize_upload(conn, file_id, user_id, require_active=False):
+    if not UUID_RE.match(file_id):
+        raise ApiError(400, "Invalid file ID.")
+    norm_id = str(uuid.UUID(file_id))
+    clause = " AND expires_at > NOW()" if require_active else ""
+    info = conn.execute(
+        f"SELECT user_id::text, room_id::text, s3_key, filename FROM uploaded_files WHERE id=%s{clause}",
+        (norm_id,),
+    ).fetchone()
+    if not info:
+        raise ApiError(404, "Uploaded file not found.")
+    owner_id, room_id, s3_key, filename = info
+    if room_id is None:
+        if owner_id != user_id:
+            raise ApiError(404, "Uploaded file not found.")
+    else:
+        is_member = conn.execute(
+            "SELECT 1 FROM room_members WHERE room_id=%s AND user_id=%s",
+            (room_id, user_id),
+        ).fetchone()
+        if not is_member:
+            raise ApiError(404, "Uploaded file not found.")
+    return norm_id, s3_key, filename
+
+
+@app.get("/api/upload/<file_id>/content")
+@require_auth
+def get_upload_content(file_id):
+    rate_limit("download", by_user=True)
+    ensure_schema()
+
+    with db() as conn:
+        _, s3_key, _ = _authorize_upload(conn, file_id, g.user_id, require_active=True)
+
+    blob = s3_get_bytes(s3_key)
+    if blob is None:
+        raise ApiError(404, "Uploaded file not found.")
+    resp = make_response(blob, 200)
+    resp.headers["Content-Type"] = "application/pdf"
+    resp.headers["Cache-Control"] = "private, max-age=300"
+    return resp
+
+
 @app.delete("/api/upload/<file_id>")
 @require_auth
 def delete_upload(file_id):
     rate_limit("delete", by_user=True)
     ensure_schema()
 
-    if not UUID_RE.match(file_id):
-        raise ApiError(400, "Invalid file ID.")
-    norm_id = str(uuid.UUID(file_id))
-
     with db() as conn:
-        info = conn.execute(
-            "SELECT user_id::text, room_id::text, s3_key FROM uploaded_files WHERE id=%s",
-            (norm_id,),
-        ).fetchone()
-        if not info:
-            raise ApiError(404, "Uploaded file not found.")
-        owner_id, room_id, _ = info
-        if room_id is None:
-            if owner_id != g.user_id:
-                raise ApiError(404, "Uploaded file not found.")
-        else:
-            is_member = conn.execute(
-                "SELECT 1 FROM room_members WHERE room_id=%s AND user_id=%s",
-                (room_id, g.user_id),
-            ).fetchone()
-            if not is_member:
-                raise ApiError(404, "Uploaded file not found.")
-
+        norm_id, _, _ = _authorize_upload(conn, file_id, g.user_id, require_active=False)
         row = conn.execute("DELETE FROM uploaded_files WHERE id=%s RETURNING s3_key", (norm_id,)).fetchone()
         if not row:
             raise ApiError(404, "Uploaded file not found.")

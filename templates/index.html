@@ -7,6 +7,7 @@
   <link rel="icon" href="{{ url_for('static', filename='logo/logo.png') }}">
   <style>
     :root {
+      color-scheme: dark;
       --bg: #010101; --card: #1c1c1c; --ink: #f9fefd; --muted: rgba(249, 254, 253, 0.7);
       --line: #06481d; --accent: #23e87a; --accent-hover: #3dc273; --accent-ink: #010101;
       --tint: rgba(6, 72, 29, 0.35); --bad: #ff7b72; --ok: #3dc273;
@@ -87,26 +88,31 @@
     .range-error { margin: 0; font-size: .85rem; color: var(--bad); }
     .range-error[hidden] { display: none; }
     .preview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; overflow-y: auto; padding: 4px 6px 4px 2px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-    .page-card { display: flex; flex-direction: column; gap: 8px; padding: 10px; background: #101010; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: border-color .15s, opacity .15s, transform .15s, background-color .15s; }
-    .page-card:hover { border-color: rgba(35, 232, 122, 0.55); transform: translateY(-1px); }
-    .page-card.selected { border-color: var(--accent); background: rgba(35, 232, 122, 0.04); cursor: grab; }
-    .page-card:not(.selected) { opacity: .55; }
+    .page-card { display: flex; flex-direction: column; gap: 8px; padding: 10px; background: #111312; border: 1px solid rgba(249, 254, 253, 0.1); border-radius: 12px; cursor: pointer; transition: border-color .15s, opacity .15s, transform .15s, background-color .15s; }
+    .page-card:hover { border-color: rgba(35, 232, 122, 0.6); transform: translateY(-1px); }
+    .page-card.selected { border-color: rgba(35, 232, 122, 0.55); background: rgba(35, 232, 122, 0.03); cursor: grab; }
+    .page-card:not(.selected) { opacity: .58; }
+    .page-card:not(.selected) .page-foot label { color: var(--muted); }
     .page-card.dragging { opacity: .35; }
     .page-card.drag-over { border-color: var(--accent-hover); background: var(--tint); }
     .page-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 22px; }
-    .drag-grip { color: var(--muted); font-size: .85rem; letter-spacing: -1px; user-select: none; }
-    .thumb-box { position: relative; height: 156px; padding: 8px; display: flex; align-items: center; justify-content: center; background: #070707; border: 1px solid rgba(249, 254, 253, 0.07); border-radius: 8px; overflow: hidden; }
+    .drag-grip { color: var(--muted); font-size: .85rem; letter-spacing: -1px; user-select: none; opacity: .75; }
+    .thumb-box { position: relative; height: 164px; padding: 8px; display: flex; align-items: center; justify-content: center; background: #070808; border: 1px solid rgba(249, 254, 253, 0.06); border-radius: 8px; overflow: hidden; }
     .thumb-box img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; border-radius: 3px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65); }
-    .thumb-fallback { font-size: .85rem; color: var(--muted); }
-    .order-badge { padding: 2px 8px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: .74rem; font-weight: 700; line-height: 1.3; }
-    .order-badge.skipped { background: rgba(249, 254, 253, 0.08); color: var(--muted); font-weight: 600; }
+    .thumb-fallback { font-size: .82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .order-badge { padding: 2px 8px; border-radius: 6px; background: rgba(35, 232, 122, 0.14); color: var(--accent); border: 1px solid rgba(35, 232, 122, 0.42); font-size: .74rem; font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+    .order-badge.skipped { background: rgba(249, 254, 253, 0.05); color: var(--muted); border-color: rgba(249, 254, 253, 0.14); font-weight: 600; }
     .page-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; font-size: .82rem; }
-    .page-foot label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; }
-    .page-foot input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; cursor: pointer; }
-    .page-moves { display: flex; gap: 4px; }
-    .page-moves button { width: 26px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--ink); cursor: pointer; font-size: .8rem; transition: border-color .15s, background-color .15s; }
-    .page-moves button:hover:not(:disabled) { border-color: var(--accent); background: var(--tint); }
-    .page-moves button:disabled { opacity: .35; cursor: default; }
+    .page-foot label { display: flex; align-items: center; gap: 7px; cursor: pointer; font-weight: 600; font-variant-numeric: tabular-nums; user-select: none; }
+    .page-foot input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 17px; height: 17px; margin: 0; border-radius: 5px; border: 1.5px solid #2b6a42; background: #161616; display: inline-grid; place-content: center; flex-shrink: 0; cursor: pointer; transition: border-color .15s, background-color .15s; }
+    .page-foot input[type="checkbox"]:hover { border-color: var(--accent); }
+    .page-foot input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+    .page-foot input[type="checkbox"]:checked::before { content: ""; width: 5px; height: 9px; border: solid var(--accent-ink); border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-0.5px, -0.5px); }
+    .page-moves { display: inline-flex; border: 1px solid rgba(6, 72, 29, 0.85); border-radius: 7px; overflow: hidden; background: #141615; }
+    .page-moves button { width: 26px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--ink); cursor: pointer; font-size: .8rem; transition: background-color .15s, color .15s; }
+    .page-moves button + button { border-left: 1px solid rgba(6, 72, 29, 0.85); }
+    .page-moves button:hover:not(:disabled) { background: var(--tint); color: var(--accent); }
+    .page-moves button:disabled { opacity: .3; cursor: default; }
     .summary { margin: 0; font-size: .86rem; color: var(--muted); }
     .summary.error { color: var(--bad); }
     .summary[hidden] { display: none; }
@@ -1273,27 +1279,50 @@
                 "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
               resolve(window.pdfjsLib);
             } else {
+              pdfjsPromise = null;
               resolve(null);
             }
           };
-          s.onerror = () => resolve(null);
+          s.onerror = () => {
+            pdfjsPromise = null;
+            resolve(null);
+          };
           document.head.appendChild(s);
         });
         return pdfjsPromise;
       }
 
+      async function getPdfBytes(it) {
+        if (it.file && typeof it.file.arrayBuffer === "function") {
+          return await it.file.arrayBuffer();
+        }
+        if (it.id) {
+          const res = await fetch(`/api/upload/${encodeURIComponent(it.id)}/content`);
+          if (res.ok) return await res.arrayBuffer();
+        }
+        return null;
+      }
+
       async function ensureThumbnails(it) {
-        if (it._thumbs || !it.file || typeof it.file.arrayBuffer !== "function") return;
+        if (it._thumbs || !it.file) return;
         it._thumbs = {};
         try {
           const lib = await loadPdfJs();
-          if (!lib) return;
-          const buf = await it.file.arrayBuffer();
-          const pdf = await lib.getDocument({ data: buf }).promise;
+          const buf = await getPdfBytes(it);
+          if (!lib || !buf) {
+            it._thumbs = null;
+            return;
+          }
+          let pdf;
+          try {
+            pdf = await lib.getDocument({ data: buf }).promise;
+          } catch {
+            pdf = await lib.getDocument({ data: buf, disableWorker: true }).promise;
+          }
           for (let p = 1; p <= Math.min(it.pages, pdf.numPages); p++) {
             const page = await pdf.getPage(p);
             const vp0 = page.getViewport({ scale: 1 });
-            const scale = Math.min(1.5, 130 / Math.max(vp0.width, 1));
+            const scale = Math.min(2, 220 / Math.max(vp0.width, 1));
             const vp = page.getViewport({ scale });
             const canvas = document.createElement("canvas");
             canvas.width = Math.max(1, Math.floor(vp.width));
@@ -1311,7 +1340,9 @@
               }
             }
           }
-        } catch {}
+        } catch {
+          if (Object.keys(it._thumbs || {}).length === 0) it._thumbs = null;
+        }
       }
 
       function renderPreview() {

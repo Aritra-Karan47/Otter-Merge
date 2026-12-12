@@ -154,6 +154,13 @@ def test_shared_room_multiuser_upload_reorder_merge_and_download(env):
     assert fake_db.uploaded[dup_id]["s3_key"] == fake_db.uploaded[id_a]["s3_key"]
     assert client_a.delete(f"/api/upload/{dup_id}").status_code == 200
 
+    # Room members can fetch raw PDF content for thumbnail preview; non-members get 404
+    c_alice_content = client_a.get(f"/api/upload/{id_b}/content")
+    assert c_alice_content.status_code == 200
+    assert c_alice_content.headers["Content-Type"] == "application/pdf"
+    assert c_alice_content.data.startswith(b"%PDF-")
+    assert client_c.get(f"/api/upload/{id_b}/content").status_code == 404
+
     # Bob can also download; non-member Eve gets 404
     assert client_b.get(mj["download_url"], follow_redirects=False).status_code == 302
     assert client_c.get(mj["download_url"], follow_redirects=False).status_code == 404
