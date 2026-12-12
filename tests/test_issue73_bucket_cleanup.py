@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import app as otter_app
-from tests.test_app import FakeConn, FakeDBState, FakeRedis, FakeS3, make_pdf_bytes
+from tests.test_app import FakeConn, FakeDBState, FakeRedis, FakeS3, authenticate_test_client, make_pdf_bytes
 
 
 @pytest.fixture
@@ -27,6 +27,7 @@ def env(monkeypatch):
     monkeypatch.setattr(otter_app, "db", lambda: FakeConn(fake_db))
 
     client = otter_app.app.test_client()
+    authenticate_test_client(client, fake_redis, fake_db)
     return client, fake_redis, fake_s3, fake_db
 
 

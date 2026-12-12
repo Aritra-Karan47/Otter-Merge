@@ -5,6 +5,7 @@ binaries live in Neon S3-compatible object storage, metadata lives in Neon
 Postgres, and caching/rate-limiting/tokens live in Layerbase Redis.
 """
 
+import functools
 import hashlib
 import hmac
 import io
@@ -26,9 +27,10 @@ import redis
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from dotenv import load_dotenv
-from flask import Flask, g, jsonify, redirect, render_template, request
+from flask import Flask, g, jsonify, make_response, redirect, render_template, request
 from pypdf import PdfReader, PdfWriter
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
+from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
 
@@ -52,6 +54,8 @@ MAX_MERGE_TOTAL_BYTES = 25 * 1024 * 1024
 MAX_PAGES_PER_FILE = 500
 MAX_MERGE_TOTAL_PAGES = 1000
 MIN_FILES_PER_MERGE = 2
+MAX_USER_ACTIVE_FILES = 25
+MAX_USER_ACTIVE_BYTES = 100 * 1024 * 1024  # 100MB active storage cap per user
 
 UPLOAD_TTL_SECONDS = 24 * 60 * 60  # staged uploads live 24 hours
 MERGED_TTL_SECONDS = 24 * 60 * 60  # merged files live 24 hours
@@ -59,15 +63,22 @@ BUCKET_RETENTION_SECONDS = 24 * 60 * 60  # sweep S3 bucket objects > 24h old
 CACHE_TTL_SECONDS = 15 * 60  # Layerbase merge cache + download token
 MIN_REUSE_TTL_SECONDS = 60  # re-merge if existing DB row has <60s left
 PRESIGNED_URL_TTL_SECONDS = 5 * 60  # S3 presigned download URL lifetime
+SESSION_TTL_SECONDS = 7 * 24 * 60 * 60  # Layerbase user session lifetime
+SESSION_COOKIE_NAME = "otter_session"
+TRUSTED_PROXY_HOPS = int(os.environ.get("TRUSTED_PROXY_HOPS", "1") or "1")
 
-RATE_LIMITS = {  # (max requests, window seconds) per IP
+RATE_LIMITS = {  # (max requests, window seconds)
+    "auth": (10, 60),
     "upload": (30, 60),
     "merge": (10, 60),
     "download": (30, 60),
+    "files": (60, 60),
+    "delete": (30, 60),
 }
 CLEANUP_PROBABILITY = 0.02
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
@@ -83,16 +94,39 @@ def emit(**fields):
     log.info(json.dumps(fields, default=str))
 
 
+BASE_CSP = (
+    "default-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
+    "worker-src 'self' blob: https://cdnjs.cloudflare.com; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self' https://cdnjs.cloudflare.com; "
+    "frame-src 'self' https: blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
 @app.before_request
 def _start():
     g.start = time.perf_counter()
     g.request_id = request.headers.get("x-vercel-id") or uuid.uuid4().hex[:12]
     g.cache_hit = None
     g.file_count = None
+    g.user_id = None
+    g.user_email = None
 
 
 @app.after_request
 def _finish(resp):
+    inline_preview = request.path.startswith("/api/download/") and request.args.get("inline") == "1"
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN" if inline_preview else "DENY")
+    csp = BASE_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'") if inline_preview else BASE_CSP
+    resp.headers.setdefault("Content-Security-Policy", csp)
     if request.path.startswith("/static/"):
         return resp
     emit(
@@ -169,9 +203,23 @@ def ensure_schema():
         try:
             with db() as conn:
                 conn.execute(ddl)
-        except psycopg.Error as e:  # concurrent cold starts can race on CREATE
-            emit(level="warn", msg="schema init race/error", error=repr(e))
-        _schema_ready = True
+            _schema_ready = True
+        except psycopg.Error as e:
+            sqlstate = getattr(e, "sqlstate", None)
+            if sqlstate in ("42P07", "42710", "23505"):
+                try:
+                    with db() as conn:
+                        cnt = conn.execute(
+                            "SELECT COUNT(*) FROM information_schema.tables "
+                            "WHERE table_schema='public' AND table_name IN ('users', 'uploaded_files', 'merged_files')"
+                        ).fetchone()[0]
+                    if cnt == 3:
+                        _schema_ready = True
+                        return
+                except psycopg.Error:
+                    pass
+            emit(level="error", msg="schema init failed", error=repr(e))
+            raise ApiError(503, "Database is temporarily unavailable. Please try again.")
 
 
 def run_cleanup(sweep_bucket=True):
@@ -179,10 +227,22 @@ def run_cleanup(sweep_bucket=True):
     with db() as conn:
         up_rows = conn.execute("SELECT id, s3_key FROM uploaded_files WHERE expires_at < NOW()").fetchall()
         mg_rows = conn.execute("SELECT id, s3_key FROM merged_files WHERE expires_at < NOW()").fetchall()
-        tracked_keys = {r[1] for r in up_rows} | {r[1] for r in mg_rows}
-        orphan_keys = [k for k in s3_list_expired_keys(cutoff) if k not in tracked_keys] if sweep_bucket else []
+        expired_up_keys = {r[1] for r in up_rows}
+        still_referenced = set()
+        if expired_up_keys:
+            rows = conn.execute(
+                "SELECT DISTINCT s3_key FROM uploaded_files WHERE s3_key = ANY(%s) AND expires_at >= NOW()",
+                (list(expired_up_keys),),
+            ).fetchall()
+            still_referenced = {r[0] for r in rows}
+        tracked_keys = (expired_up_keys - still_referenced) | {r[1] for r in mg_rows}
+        orphan_keys = (
+            [k for k in s3_list_expired_keys(cutoff) if k not in tracked_keys and k not in still_referenced]
+            if sweep_bucket
+            else []
+        )
         failed_keys = s3_delete_keys(list(tracked_keys) + orphan_keys)
-        up_del_ids = [r[0] for r in up_rows if r[1] not in failed_keys]
+        up_del_ids = [r[0] for r in up_rows if r[1] in still_referenced or r[1] not in failed_keys]
         mg_del_ids = [r[0] for r in mg_rows if r[1] not in failed_keys]
         a = 0
         if up_del_ids:
@@ -342,19 +402,30 @@ def cache():
 
 
 def client_ip():
-    xff = request.headers.get("x-forwarded-for", "")
-    return (
-        (xff.split(",")[0].strip() if xff else None)
-        or request.headers.get("x-real-ip")
-        or request.remote_addr
-        or "unknown"
-    )
+    if TRUSTED_PROXY_HOPS > 0:
+        vff = request.headers.get("x-vercel-forwarded-for", "").strip()
+        if vff:
+            parts = [p.strip() for p in vff.split(",") if p.strip()]
+            if parts:
+                return parts[0]
+        xri = request.headers.get("x-real-ip", "").strip()
+        if xri:
+            return xri
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                idx = -TRUSTED_PROXY_HOPS if len(parts) >= TRUSTED_PROXY_HOPS else 0
+                return parts[idx]
+    return request.remote_addr or "unknown"
 
 
-def rate_limit(bucket):
-    """Fixed-window per-IP limiter. Fails open if Layerbase is unreachable."""
+def rate_limit(bucket, by_user=False):
+    """Fixed-window limiter per user_id (authenticated) or per client IP. Fails open if Layerbase is down."""
     limit, window = RATE_LIMITS[bucket]
-    key = f"rl:{bucket}:{client_ip()}:{int(time.time() // window)}"
+    uid = getattr(g, "user_id", None) if by_user else None
+    actor = f"user:{uid}" if uid else f"ip:{client_ip()}"
+    key = f"rl:{bucket}:{actor}:{int(time.time() // window)}"
     try:
         r = cache()
         pipe = r.pipeline()
@@ -367,6 +438,77 @@ def rate_limit(bucket):
     if count > limit:
         retry = window - int(time.time() % window)
         raise ApiError(429, "Too many requests. Please wait a moment.", {"Retry-After": str(retry)})
+
+
+def cookie_secure():
+    return bool(os.environ.get("VERCEL")) or request.is_secure or request.headers.get("x-forwarded-proto") == "https"
+
+
+def _set_session_cookie(resp, token):
+    resp.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="Lax",
+        secure=cookie_secure(),
+        path="/",
+    )
+
+
+def _clear_session_cookie(resp):
+    resp.delete_cookie(
+        SESSION_COOKIE_NAME,
+        httponly=True,
+        samesite="Lax",
+        secure=cookie_secure(),
+        path="/",
+    )
+
+
+def _create_session(user_id, email):
+    token = secrets.token_urlsafe(32)
+    try:
+        cache().setex(f"sess:{token}", SESSION_TTL_SECONDS, json.dumps({"user_id": user_id, "email": email}))
+    except (redis.RedisError, ApiError) as e:
+        emit(request_id=g.request_id, level="error", msg="session store unavailable", error=repr(e))
+        raise ApiError(503, "Session service is temporarily unavailable. Please try again.")
+    return token
+
+
+def _load_session_from_cookie():
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    try:
+        raw = cache().get(f"sess:{token}")
+    except (redis.RedisError, ApiError) as e:
+        emit(request_id=g.request_id, level="warn", msg="session lookup failed", error=repr(e))
+        raise ApiError(503, "Session service is temporarily unavailable. Please try again.")
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        uid = data.get("user_id")
+        email = data.get("email")
+        if not uid or not UUID_RE.match(str(uid)):
+            return None
+        return {"user_id": str(uuid.UUID(str(uid))), "email": email or "", "token": token}
+    except (ValueError, TypeError):
+        return None
+
+
+def require_auth(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        sess = _load_session_from_cookie()
+        if not sess:
+            raise ApiError(401, "Authentication required. Please sign in.")
+        g.user_id = sess["user_id"]
+        g.user_email = sess["email"]
+        return fn(*args, **kwargs)
+
+    return wrapper
 
 
 def new_download_token(merged_id, ttl=CACHE_TTL_SECONDS):
@@ -382,6 +524,13 @@ def clean_filename(name):
     name = os.path.basename((name or "document.pdf").replace("\\", "/"))
     name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()[:255]
     return name or "document.pdf"
+
+
+def clean_merged_filename(name):
+    cleaned = clean_filename(name)
+    if not cleaned.lower().endswith(".pdf"):
+        cleaned = f"{cleaned[:251]}.pdf"
+    return cleaned
 
 
 def validate_pdf(data):
@@ -450,9 +599,127 @@ def healthz():
     return jsonify({"ok": all_ok, "checks": checks}), (200 if all_ok else 503)
 
 
+@app.post("/api/auth/register")
+def auth_register():
+    rate_limit("auth")
+    ensure_schema()
+
+    body = request.get_json(silent=True) or {}
+    email = str(body.get("email") or "").strip().lower()
+    password = body.get("password")
+    if not email or len(email) > 254 or not EMAIL_RE.match(email):
+        raise ApiError(400, "Enter a valid email address.")
+    if not isinstance(password, str) or len(password) < 8 or len(password) > 128:
+        raise ApiError(400, "Password must be 8 to 128 characters.")
+
+    user_id = str(uuid.uuid4())
+    pw_hash = generate_password_hash(password, method="pbkdf2:sha256")
+    with db() as conn:
+        ins = conn.execute(
+            "INSERT INTO users (id, email, password_hash) VALUES (%s, %s, %s) "
+            "ON CONFLICT (email) DO NOTHING RETURNING id",
+            (user_id, email, pw_hash),
+        ).fetchone()
+    if ins is None:
+        raise ApiError(409, "An account with this email already exists.")
+
+    token = _create_session(user_id, email)
+    resp = make_response(jsonify({"user": {"id": user_id, "email": email}}), 201)
+    _set_session_cookie(resp, token)
+    return resp
+
+
+@app.post("/api/auth/login")
+def auth_login():
+    rate_limit("auth")
+    ensure_schema()
+
+    body = request.get_json(silent=True) or {}
+    email = str(body.get("email") or "").strip().lower()
+    password = body.get("password")
+    if not email or not isinstance(password, str) or not password:
+        raise ApiError(400, "Email and password are required.")
+
+    with db() as conn:
+        row = conn.execute("SELECT id::text, email, password_hash FROM users WHERE email=%s", (email,)).fetchone()
+    if not row or not check_password_hash(row[2], password):
+        raise ApiError(401, "Invalid email or password.")
+
+    user_id, norm_email = str(row[0]), row[1]
+    token = _create_session(user_id, norm_email)
+    resp = make_response(jsonify({"user": {"id": user_id, "email": norm_email}}), 200)
+    _set_session_cookie(resp, token)
+    return resp
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if token:
+        try:
+            cache().delete(f"sess:{token}")
+        except (redis.RedisError, ApiError) as e:
+            emit(request_id=g.request_id, level="warn", msg="logout redis delete failed", error=repr(e))
+    resp = make_response(jsonify({"ok": True}), 200)
+    _clear_session_cookie(resp)
+    return resp
+
+
+@app.get("/api/auth/me")
+def auth_me():
+    sess = _load_session_from_cookie()
+    if not sess:
+        raise ApiError(401, "Authentication required. Please sign in.")
+    return jsonify({"user": {"id": sess["user_id"], "email": sess["email"]}})
+
+
+@app.get("/api/files")
+@require_auth
+def list_files():
+    rate_limit("files", by_user=True)
+    ensure_schema()
+
+    with db() as conn:
+        up_rows = conn.execute(
+            """SELECT id::text, filename, file_size, page_count, created_at,
+                      GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int)
+               FROM uploaded_files
+               WHERE user_id=%s AND expires_at > NOW()
+               ORDER BY created_at ASC""",
+            (g.user_id,),
+        ).fetchall()
+        mg_rows = conn.execute(
+            """SELECT id::text, filename, file_size, page_count, created_at,
+                      GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int)
+               FROM merged_files
+               WHERE user_id=%s AND expires_at > NOW()
+               ORDER BY created_at DESC LIMIT 10""",
+            (g.user_id,),
+        ).fetchall()
+
+    def _fmt(rows, id_key):
+        out = []
+        for r in rows:
+            created = r[4].isoformat() if hasattr(r[4], "isoformat") else str(r[4])
+            out.append(
+                {
+                    id_key: str(r[0]),
+                    "filename": r[1],
+                    "file_size": r[2],
+                    "pages": r[3],
+                    "created_at": created,
+                    "expires_in": int(r[5]),
+                }
+            )
+        return out
+
+    return jsonify({"uploads": _fmt(up_rows, "file_id"), "merged": _fmt(mg_rows, "merged_id")})
+
+
 @app.post("/api/upload")
+@require_auth
 def upload():
-    rate_limit("upload")
+    rate_limit("upload", by_user=True)
     ensure_schema()
 
     f = request.files.get("file")
@@ -468,31 +735,84 @@ def upload():
         raise ApiError(400, "File is empty.")
 
     pages = validate_pdf(data)
+    content_hash = hashlib.sha256(data).hexdigest()
     file_id = str(uuid.uuid4())
     filename = clean_filename(f.filename)
-    s3_key = f"uploads/{file_id}.pdf"
 
-    s3_put_pdf(s3_key, data)
+    with db() as conn:
+        active_cnt, active_bytes = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM uploaded_files WHERE user_id=%s AND expires_at > NOW()",
+            (g.user_id,),
+        ).fetchone()
+        if int(active_cnt) >= MAX_USER_ACTIVE_FILES:
+            raise ApiError(429, f"Active upload limit reached ({MAX_USER_ACTIVE_FILES} files). Remove old files first.")
+        if int(active_bytes) + len(data) > MAX_USER_ACTIVE_BYTES:
+            raise ApiError(413, "Active storage quota (100MB) exceeded. Remove old files first.")
+
+        existing = conn.execute(
+            "SELECT s3_key FROM uploaded_files WHERE user_id=%s AND content_hash=%s AND expires_at > NOW() "
+            "ORDER BY expires_at DESC LIMIT 1",
+            (g.user_id, content_hash),
+        ).fetchone()
+
+    uploaded_new_s3 = existing is None
+    s3_key = existing[0] if existing else f"uploads/{g.user_id}/{file_id}.pdf"
+    if uploaded_new_s3:
+        s3_put_pdf(s3_key, data)
     try:
         with db() as conn:
             conn.execute(
-                """INSERT INTO uploaded_files (id, filename, file_size, page_count, s3_key, expires_at)
-                   VALUES (%s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))""",
-                (file_id, filename, len(data), pages, s3_key, UPLOAD_TTL_SECONDS),
+                """INSERT INTO uploaded_files
+                   (id, user_id, filename, file_size, page_count, content_hash, s3_key, expires_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))""",
+                (file_id, g.user_id, filename, len(data), pages, content_hash, s3_key, UPLOAD_TTL_SECONDS),
             )
     except Exception:
-        try:
-            s3_delete_keys([s3_key])
-        except Exception as cleanup_err:
-            emit(request_id=g.request_id, level="warn", msg="orphan s3 cleanup failed", error=repr(cleanup_err))
+        if uploaded_new_s3:
+            try:
+                s3_delete_keys([s3_key])
+            except Exception as cleanup_err:
+                emit(request_id=g.request_id, level="warn", msg="orphan s3 cleanup failed", error=repr(cleanup_err))
         raise
     g.file_count = 1
     maybe_cleanup()
     return jsonify({"file_id": file_id, "filename": filename, "pages": pages, "expires_in": UPLOAD_TTL_SECONDS}), 201
 
 
+@app.delete("/api/upload/<file_id>")
+@require_auth
+def delete_upload(file_id):
+    rate_limit("delete", by_user=True)
+    ensure_schema()
+
+    if not UUID_RE.match(file_id):
+        raise ApiError(400, "Invalid file ID.")
+    norm_id = str(uuid.UUID(file_id))
+
+    with db() as conn:
+        row = conn.execute(
+            "DELETE FROM uploaded_files WHERE id=%s AND user_id=%s RETURNING s3_key",
+            (norm_id, g.user_id),
+        ).fetchone()
+        if not row:
+            raise ApiError(404, "Uploaded file not found.")
+        still_used = conn.execute("SELECT 1 FROM uploaded_files WHERE s3_key=%s LIMIT 1", (row[0],)).fetchone()
+    if not still_used:
+        s3_delete_keys([row[0]])
+    return jsonify({"deleted": True, "file_id": norm_id})
+
+
 def _parse_merge_request(body):
-    """Return (entries, source_hash, is_structured) where entries is [(uuid, pages_or_None)]."""
+    """Return (entries, source_hash, is_structured, custom_filename)."""
+    raw_fn = body.get("filename")
+    custom_filename = None
+    if raw_fn is not None:
+        if not isinstance(raw_fn, str):
+            raise ApiError(400, "'filename' must be a string.")
+        if raw_fn.strip():
+            custom_filename = clean_merged_filename(raw_fn)
+    fn_suffix = f"|fn:{custom_filename}" if custom_filename else ""
+
     if "files" in body:
         raw = body.get("files")
         if not isinstance(raw, list) or not (1 <= len(raw) <= MAX_FILES_PER_MERGE):
@@ -519,8 +839,8 @@ def _parse_merge_request(body):
                     raise ApiError(413, f"Combined page count exceeds the {MAX_MERGE_TOTAL_PAGES}-page limit.")
             entries.append((fid, pages))
         spec = json.dumps([[fid, pages] for fid, pages in entries], separators=(",", ":"))
-        source_hash = hashlib.sha256(f"v2:{spec}".encode()).hexdigest()
-        return entries, source_hash, True
+        source_hash = hashlib.sha256(f"v2:{spec}{fn_suffix}".encode()).hexdigest()
+        return entries, source_hash, True, custom_filename
 
     ids = body.get("file_ids")
     if not isinstance(ids, list) or not all(isinstance(i, str) and UUID_RE.match(i) for i in ids):
@@ -529,20 +849,21 @@ def _parse_merge_request(body):
     if not (MIN_FILES_PER_MERGE <= len(ids) <= MAX_FILES_PER_MERGE):
         raise ApiError(400, f"Provide between {MIN_FILES_PER_MERGE} and {MAX_FILES_PER_MERGE} files.")
     entries = [(fid, None) for fid in ids]
-    source_hash = hashlib.sha256(",".join(ids).encode()).hexdigest()
-    return entries, source_hash, False
+    source_hash = hashlib.sha256((",".join(ids) + fn_suffix).encode()).hexdigest()
+    return entries, source_hash, False, custom_filename
 
 
 @app.post("/api/merge")
+@require_auth
 def merge():
-    rate_limit("merge")
+    rate_limit("merge", by_user=True)
     ensure_schema()
 
     body = request.get_json(silent=True) or {}
-    entries, source_hash, is_structured = _parse_merge_request(body)
+    entries, source_hash, is_structured, custom_filename = _parse_merge_request(body)
     ids = [fid for fid, _ in entries]
     g.file_count = len(ids)
-    cache_key = f"merge:{source_hash}"
+    cache_key = f"merge:{g.user_id}:{source_hash}"
     r = None
     cached = None
     try:
@@ -590,22 +911,22 @@ def merge():
     keys = {}
     resolved_entries = []
     with db() as conn:
-        # 2) Neon-level dedupe (survives Layerbase TTL expiry)
+        # 2) Neon-level dedupe (scoped per user; survives Layerbase TTL expiry)
         row = conn.execute(
             "SELECT id, page_count, GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (expires_at - NOW())))::int) "
-            "FROM merged_files WHERE source_hash=%s AND expires_at > NOW()",
-            (source_hash,),
+            "FROM merged_files WHERE user_id=%s AND source_hash=%s AND expires_at > NOW()",
+            (g.user_id, source_hash),
         ).fetchone()
         if row and row[2] >= MIN_REUSE_TTL_SECONDS:
             merged_id, pages = str(row[0]), row[1]
             ttl = min(CACHE_TTL_SECONDS, int(row[2]))
         else:
-            # Validate presence, total size, & selected pages before downloading blobs from S3
+            # Validate ownership, presence, total size, & selected pages before downloading blobs from S3
             unique_ids = list(set(ids))
             meta = conn.execute(
                 "SELECT id::text, file_size, page_count, s3_key FROM uploaded_files "
-                "WHERE id = ANY(%s::uuid[]) AND expires_at > NOW()",
-                (unique_ids,),
+                "WHERE user_id=%s AND id = ANY(%s::uuid[]) AND expires_at > NOW()",
+                (g.user_id, unique_ids),
             ).fetchall()
             sizes = {m[0]: m[1] for m in meta}
             page_counts = {m[0]: m[2] for m in meta}
@@ -638,7 +959,8 @@ def merge():
                 if row:
                     # Near-expired row (< MIN_REUSE_TTL_SECONDS left): clear so fresh merge inserts cleanly
                     near_exp = conn.execute(
-                        "DELETE FROM merged_files WHERE id=%s RETURNING s3_key", (row[0],)
+                        "DELETE FROM merged_files WHERE id=%s AND user_id=%s RETURNING s3_key",
+                        (row[0], g.user_id),
                     ).fetchone()
                     if near_exp:
                         try:
@@ -685,15 +1007,16 @@ def merge():
         del blobs, readers
 
         merged_id = str(uuid.uuid4())
-        merged_filename = f"merged-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.pdf"
-        merged_key = f"merged/{merged_id}.pdf"
+        merged_filename = custom_filename or f"merged-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.pdf"
+        merged_key = f"merged/{g.user_id}/{merged_id}.pdf"
         s3_put_pdf(merged_key, merged, download_name=merged_filename)
 
         try:
             with db() as conn:
                 expired = conn.execute(
-                    "DELETE FROM merged_files WHERE source_hash=%s AND expires_at <= NOW() RETURNING s3_key",
-                    (source_hash,),
+                    "DELETE FROM merged_files WHERE user_id=%s AND source_hash=%s AND expires_at <= NOW() "
+                    "RETURNING s3_key",
+                    (g.user_id, source_hash),
                 ).fetchone()
                 if expired:
                     try:
@@ -706,14 +1029,25 @@ def merge():
                             error=repr(cleanup_err),
                         )
                 ins = conn.execute(
-                    """INSERT INTO merged_files (id, source_hash, filename, file_size, page_count, s3_key, expires_at)
-                       VALUES (%s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))
-                       ON CONFLICT (source_hash) DO NOTHING RETURNING id""",
-                    (merged_id, source_hash, merged_filename, len(merged), pages, merged_key, MERGED_TTL_SECONDS),
+                    """INSERT INTO merged_files
+                       (id, user_id, source_hash, filename, file_size, page_count, s3_key, expires_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, NOW() + make_interval(secs => %s))
+                       ON CONFLICT (user_id, source_hash) DO NOTHING RETURNING id""",
+                    (
+                        merged_id,
+                        g.user_id,
+                        source_hash,
+                        merged_filename,
+                        len(merged),
+                        pages,
+                        merged_key,
+                        MERGED_TTL_SECONDS,
+                    ),
                 ).fetchone()
                 if ins is None:  # concurrent request won the race
                     won = conn.execute(
-                        "SELECT id, page_count FROM merged_files WHERE source_hash=%s", (source_hash,)
+                        "SELECT id, page_count FROM merged_files WHERE user_id=%s AND source_hash=%s",
+                        (g.user_id, source_hash),
                     ).fetchone()
                     merged_id, pages = str(won[0]), won[1]
                     s3_delete_keys([merged_key])
@@ -756,8 +1090,9 @@ def merge():
 
 
 @app.get("/api/download/<token>")
+@require_auth
 def download(token):
-    rate_limit("download")
+    rate_limit("download", by_user=True)
     ensure_schema()
     try:
         merged_id = cache().get(f"dl:{token}")
@@ -769,13 +1104,16 @@ def download(token):
 
     with db() as conn:
         row = conn.execute(
-            "SELECT filename, s3_key FROM merged_files WHERE id=%s AND expires_at > NOW()", (merged_id,)
+            "SELECT user_id::text, filename, s3_key FROM merged_files WHERE id=%s AND expires_at > NOW()",
+            (merged_id,),
         ).fetchone()
     if not row:
         raise ApiError(410, "The merged file is no longer available.")
+    if row[0] != g.user_id:
+        raise ApiError(404, "Merged file not found.")
 
     inline = request.args.get("inline") == "1"
-    url = s3_presigned_download_url(row[1], row[0], inline=inline)
+    url = s3_presigned_download_url(row[2], row[1], inline=inline)
     resp = redirect(url, code=302)
     resp.headers["Cache-Control"] = "no-store"
     return resp

@@ -7,7 +7,7 @@ import pytest
 import redis
 
 import app as otter_app
-from tests.test_app import FakeConn, FakeDBState, FakeRedis, FakeS3, make_pdf_bytes
+from tests.test_app import FakeConn, FakeDBState, FakeRedis, FakeS3, authenticate_test_client, make_pdf_bytes
 
 
 @pytest.fixture
@@ -28,19 +28,22 @@ def env(monkeypatch):
     monkeypatch.setattr(otter_app, "db", lambda: FakeConn(fake_db))
 
     client = otter_app.app.test_client()
+    authenticate_test_client(client, fake_redis, fake_db)
     return client, fake_redis, fake_s3, fake_db
 
 
 def test_issue1_merge_graceful_redis_outage_and_download_503(env, monkeypatch):
-    client, _, fake_s3, fake_db = env
+    client, fake_redis, fake_s3, fake_db = env
     id1 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes(1)), "a.pdf")}).get_json()["file_id"]
     id2 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes(1)), "b.pdf")}).get_json()["file_id"]
 
-    class BrokenRedis:
+    class CacheOutageRedis:
         def pipeline(self):
             raise redis.RedisError("redis down")
 
-        def get(self, _key):
+        def get(self, key):
+            if str(key).startswith("sess:"):
+                return fake_redis.get(key)
             raise redis.RedisError("redis down")
 
         def setex(self, _key, _ttl, _val):
@@ -49,7 +52,7 @@ def test_issue1_merge_graceful_redis_outage_and_download_503(env, monkeypatch):
         def exists(self, _key):
             raise redis.RedisError("redis down")
 
-    monkeypatch.setattr(otter_app, "cache", lambda: BrokenRedis())
+    monkeypatch.setattr(otter_app, "cache", lambda: CacheOutageRedis())
 
     # Merge still succeeds via Neon Postgres + S3 when Layerbase Redis is down
     merge_res = client.post("/api/merge", json={"file_ids": [id1, id2]})
@@ -68,19 +71,22 @@ def test_issue1_merge_graceful_redis_outage_and_download_503(env, monkeypatch):
 
 def test_issue2_redis_ttl_aligned_with_remaining_merged_db_ttl(env):
     client, fake_redis, fake_s3, fake_db = env
+    uid = fake_db.default_user_id
     id1 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes(1)), "a.pdf")}).get_json()["file_id"]
     id2 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes(1)), "b.pdf")}).get_json()["file_id"]
     source_hash = hashlib.sha256(f"{id1},{id2}".encode()).hexdigest()
 
     # 1. Existing merged row with ~300s remaining caps expires_in & Redis TTL to <= 300s
     merged_id = str(uuid.uuid4())
+    merged_key = f"merged/{uid}/{merged_id}.pdf"
     fake_db.merged[merged_id] = {
         "id": merged_id,
+        "user_id": uid,
         "source_hash": source_hash,
         "filename": "existing.pdf",
         "file_size": 120,
         "page_count": 2,
-        "s3_key": f"merged/{merged_id}.pdf",
+        "s3_key": merged_key,
         "expires_at": datetime.now(timezone.utc) + timedelta(seconds=300),
     }
 
@@ -106,16 +112,16 @@ def test_issue2_redis_ttl_aligned_with_remaining_merged_db_ttl(env):
     assert 285 <= hit.get_json()["expires_in"] <= 300
 
     # 2. Near-expired row (< MIN_REUSE_TTL_SECONDS) triggers re-merge with fresh 900s TTL
-    fake_redis.delete(f"merge:{source_hash}", f"dl:{data['download_token']}")
+    fake_redis.delete(f"merge:{uid}:{source_hash}", f"dl:{data['download_token']}")
     fake_db.merged[merged_id]["expires_at"] = datetime.now(timezone.utc) + timedelta(seconds=20)
-    fake_s3.objects[("test-bucket", f"merged/{merged_id}.pdf")] = b"%PDF-1.4"
+    fake_s3.objects[("test-bucket", merged_key)] = b"%PDF-1.4"
 
     remerged = client.post("/api/merge", json={"file_ids": [id1, id2]})
     assert remerged.status_code == 200
     remerged_json = remerged.get_json()
     assert remerged_json["expires_in"] == otter_app.CACHE_TTL_SECONDS
     assert merged_id not in fake_db.merged
-    assert ("test-bucket", f"merged/{merged_id}.pdf") not in fake_s3.objects
+    assert ("test-bucket", merged_key) not in fake_s3.objects
 
 
 def test_issue3_cleanup_verifies_s3_delete_errors(env, monkeypatch):

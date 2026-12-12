@@ -4,7 +4,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 
 import app as otter_app
-from tests.test_app import FakeConn, FakeDBState, FakeRedis, FakeS3
+from tests.test_app import FakeConn, FakeDBState, FakeRedis, FakeS3, authenticate_test_client
 
 
 def make_distinct_pdf(widths):
@@ -35,11 +35,13 @@ def env(monkeypatch):
     monkeypatch.setattr(otter_app, "db", lambda: FakeConn(fake_db))
 
     client = otter_app.app.test_client()
+    authenticate_test_client(client, fake_redis, fake_db)
     return client, fake_redis, fake_s3, fake_db
 
 
 def test_issue70_selective_pages_and_reordering(env):
-    client, fake_redis, fake_s3, _ = env
+    client, fake_redis, fake_s3, fake_db = env
+    uid = fake_db.default_user_id
     pdf_a = make_distinct_pdf([100, 200, 300])
     pdf_b = make_distinct_pdf([400, 500])
 
@@ -56,7 +58,7 @@ def test_issue70_selective_pages_and_reordering(env):
     assert j1["cached"] is False
     assert j1["pages"] == 3
     mid1 = fake_redis.get(f"dl:{j1['download_token']}")
-    merged1 = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{mid1}.pdf")]))
+    merged1 = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{uid}/{mid1}.pdf")]))
     assert [float(p.mediabox.width) for p in merged1.pages] == [300, 100, 500]
 
     # Single-PDF page extraction/reordering with duplicates: [A: 2, 1, 2] -> [200, 100, 200]
@@ -69,7 +71,7 @@ def test_issue70_selective_pages_and_reordering(env):
     assert j2["cached"] is False
     assert j2["pages"] == 3
     mid2 = fake_redis.get(f"dl:{j2['download_token']}")
-    merged2 = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{mid2}.pdf")]))
+    merged2 = PdfReader(io.BytesIO(fake_s3.objects[("test-bucket", f"merged/{uid}/{mid2}.pdf")]))
     assert [float(p.mediabox.width) for p in merged2.pages] == [200, 100, 200]
 
 

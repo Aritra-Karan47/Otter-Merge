@@ -39,7 +39,7 @@ def test_upload_queue_does_not_stall_on_sequential_add(live_url):
             async def handle_upload(route):
                 idx = len(upload_calls) + 1
                 upload_calls.append(idx)
-                if idx == 1:
+                if idx <= 2:
                     await release_first.wait()
                 await route.fulfill(
                     status=201,
@@ -57,17 +57,19 @@ def test_upload_queue_does_not_stall_on_sequential_add(live_url):
             await page.route("**/api/upload", handle_upload)
             await page.goto(live_url)
 
-            # Pick first file (stays in Uploading... until release_first is set)
-            await page.set_input_files("#picker", [make_file_payload("first.pdf")])
-            await page.locator(".item .meta", has_text="Uploading…").wait_for(timeout=3000)
+            # First two files upload concurrently (UPLOAD_CONCURRENCY = 2); third waits
+            await page.set_input_files(
+                "#picker",
+                [make_file_payload("first.pdf"), make_file_payload("second.pdf")],
+            )
+            await page.locator(".item.uploading").nth(1).wait_for(timeout=3000)
 
-            # Immediately add second file while first is uploading
-            await page.set_input_files("#picker", [make_file_payload("second.pdf")])
+            await page.set_input_files("#picker", [make_file_payload("third.pdf")])
             await page.locator(".item .meta", has_text="Waiting…").wait_for(timeout=3000)
 
-            # Release first upload; second must automatically drain to done
+            # Release concurrent uploads; queued third file drains automatically
             release_first.set()
-            await page.locator(".item.done").nth(1).wait_for(timeout=5000)
+            await page.locator(".item.done").nth(2).wait_for(timeout=5000)
             assert await page.locator(".item .meta", has_text="Waiting…").count() == 0
             assert not await page.locator("#merge").is_disabled()
             await browser.close()
@@ -122,6 +124,10 @@ def test_reorder_abort_and_merge_flow(live_url):
                 )
 
             await page.route("**/api/upload", handle_upload)
+            await page.route(
+                "**/api/upload/*",
+                lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
+            )
             await page.route("**/api/merge", handle_merge)
             await page.goto(live_url)
 
@@ -193,6 +199,10 @@ def test_ttl_expiry_and_reupload_recovery(live_url):
                 )
 
             await page.route("**/api/upload", handle_upload)
+            await page.route(
+                "**/api/upload/*",
+                lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
+            )
             await page.route("**/api/merge", handle_merge)
             await page.goto(live_url)
 
@@ -268,6 +278,10 @@ def test_retry_drag_reorder_dropzone_and_25mb_summary(live_url):
                 )
 
             await page.route("**/api/upload", handle_upload)
+            await page.route(
+                "**/api/upload/*",
+                lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
+            )
             await page.route("**/api/merge", handle_merge)
             await page.goto(live_url)
 
@@ -368,6 +382,10 @@ def test_issue70_preview_select_reorder_and_merge(live_url):
                 )
 
             await page.route("**/api/upload", handle_upload)
+            await page.route(
+                "**/api/upload/*",
+                lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
+            )
             await page.route("**/api/merge", handle_merge)
             await page.goto(live_url)
 
@@ -466,6 +484,10 @@ def test_frontend_enhancements_tooltips_spinner_dups_shortcuts_and_404(live_url)
                 )
 
             await page.route("**/api/upload", handle_upload)
+            await page.route(
+                "**/api/upload/*",
+                lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
+            )
             await page.route("**/api/merge", handle_merge)
             await page.goto(live_url)
 
@@ -537,6 +559,128 @@ def test_frontend_enhancements_tooltips_spinner_dups_shortcuts_and_404(live_url)
             await page.keyboard.press("Escape")
             assert await page.locator("#merged-preview-modal").is_hidden()
             assert await page.locator("#merged-preview-frame").get_attribute("src") is None
+
+            await browser.close()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.browser
+def test_auth_ui_workspace_hydration_and_remote_delete(live_url):
+    from playwright.async_api import async_playwright
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+
+            state = {"logged_in": True}
+            deleted_ids = []
+
+            async def handle_me(route):
+                if state["logged_in"]:
+                    await route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({"user": {"id": "u1", "email": "otter@example.com"}}),
+                    )
+                else:
+                    await route.fulfill(
+                        status=401,
+                        content_type="application/json",
+                        body=json.dumps({"error": "Authentication required."}),
+                    )
+
+            async def handle_files(route):
+                if state["logged_in"]:
+                    await route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps(
+                            {
+                                "uploads": [
+                                    {
+                                        "file_id": "00000000-0000-4000-8000-000000000099",
+                                        "filename": "saved.pdf",
+                                        "file_size": 2048,
+                                        "pages": 3,
+                                        "expires_in": 3600,
+                                    }
+                                ],
+                                "merged": [],
+                            }
+                        ),
+                    )
+                else:
+                    await route.fulfill(status=401, content_type="application/json", body="{}")
+
+            async def handle_login(route):
+                state["logged_in"] = True
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"user": {"id": "u1", "email": "otter@example.com"}}),
+                )
+
+            async def handle_logout(route):
+                state["logged_in"] = False
+                await route.fulfill(status=200, content_type="application/json", body='{"ok": true}')
+
+            async def handle_upload(route):
+                if not state["logged_in"]:
+                    await route.fulfill(
+                        status=401,
+                        content_type="application/json",
+                        body=json.dumps({"error": "Authentication required."}),
+                    )
+                    return
+                await route.fulfill(
+                    status=201,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "file_id": "00000000-0000-4000-8000-000000000100",
+                            "filename": "queued.pdf",
+                            "pages": 1,
+                            "expires_in": 3600,
+                        }
+                    ),
+                )
+
+            async def handle_delete(route):
+                deleted_ids.append(route.request.url.rsplit("/", 1)[-1])
+                await route.fulfill(status=200, content_type="application/json", body='{"deleted": true}')
+
+            await page.route("**/api/auth/me", handle_me)
+            await page.route("**/api/files", handle_files)
+            await page.route("**/api/auth/login", handle_login)
+            await page.route("**/api/auth/logout", handle_logout)
+            await page.route("**/api/upload", handle_upload)
+            await page.route("**/api/upload/*", handle_delete)
+
+            # Hydrates active workspace files on load (#67)
+            await page.goto(live_url)
+            await page.locator("#auth-logged-in").wait_for(state="visible", timeout=3000)
+            assert "otter@example.com" in await page.locator("#user-email").inner_text()
+            await page.locator(".item.done", has_text="saved.pdf").wait_for(timeout=3000)
+
+            # Removing hydrated item calls DELETE /api/upload/<id> (#67)
+            await page.locator('button[aria-label="Remove saved.pdf"]').click()
+            await page.wait_for_timeout(150)
+            assert deleted_ids == ["00000000-0000-4000-8000-000000000099"]
+
+            # Logout switches header UI and uploading while logged out triggers login modal (#66)
+            await page.locator("#logout-btn").click()
+            await page.locator("#auth-logged-out").wait_for(state="visible", timeout=3000)
+            await page.set_input_files("#picker", [make_file_payload("queued.pdf")])
+            await page.locator("#auth-modal").wait_for(state="visible", timeout=3000)
+
+            # Signing in preserves and automatically uploads queued file
+            await page.locator("#auth-email").fill("otter@example.com")
+            await page.locator("#auth-password").fill("password123")
+            await page.locator("#auth-submit").click()
+            await page.locator("#auth-modal").wait_for(state="hidden", timeout=3000)
+            await page.locator(".item.done", has_text="queued.pdf").wait_for(timeout=5000)
 
             await browser.close()
 

@@ -138,9 +138,11 @@ class FakeResult:
 
 class FakeDBState:
     def __init__(self):
+        self.users = {}
         self.uploaded = {}
         self.merged = {}
         self.force_race_source_hash = None
+        self.default_user_id = str(uuid.uuid4())
 
 
 class FakeConn:
@@ -160,79 +162,176 @@ class FakeConn:
         if norm == "SELECT 1":
             return FakeResult([(1,)])
 
+        if norm.startswith("INSERT INTO users"):
+            uid, email, pw_hash = params
+            if any(u["email"] == email for u in self.state.users.values()):
+                return FakeResult([])
+            self.state.users[uid] = {"id": uid, "email": email, "password_hash": pw_hash}
+            return FakeResult([(uid,)], rowcount=1)
+
+        if norm.startswith("SELECT id::text, email, password_hash FROM users WHERE email=%s"):
+            email = params[0]
+            for u in self.state.users.values():
+                if u["email"] == email:
+                    return FakeResult([(u["id"], u["email"], u["password_hash"])])
+            return FakeResult([])
+
+        if norm.startswith("SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM uploaded_files WHERE user_id=%s"):
+            uid = params[0]
+            rows = [
+                r
+                for r in self.state.uploaded.values()
+                if r.get("user_id", self.state.default_user_id) == uid and r["expires_at"] > now
+            ]
+            return FakeResult([(len(rows), sum(r["file_size"] for r in rows))])
+
+        if norm.startswith("SELECT s3_key FROM uploaded_files WHERE user_id=%s AND content_hash=%s"):
+            uid, ch = params
+            matches = [
+                r
+                for r in self.state.uploaded.values()
+                if r.get("user_id", self.state.default_user_id) == uid
+                and r.get("content_hash") == ch
+                and r["expires_at"] > now
+            ]
+            matches.sort(key=lambda r: r["expires_at"], reverse=True)
+            return FakeResult([(matches[0]["s3_key"],)]) if matches else FakeResult([])
+
         if norm.startswith("INSERT INTO uploaded_files"):
-            fid, filename, size, pages, s3_key, ttl = params
+            fid, uid, filename, size, pages, ch, s3_key, ttl = params
             self.state.uploaded[fid] = {
                 "id": fid,
+                "user_id": uid,
                 "filename": filename,
                 "file_size": size,
                 "page_count": pages,
+                "content_hash": ch,
                 "s3_key": s3_key,
+                "created_at": now,
                 "expires_at": now + timedelta(seconds=ttl),
             }
             return FakeResult(rowcount=1)
 
+        if norm.startswith("SELECT id::text, filename, file_size, page_count, created_at, GREATEST"):
+            uid = params[0]
+            is_merged = "FROM merged_files" in norm
+            src = self.state.merged if is_merged else self.state.uploaded
+            rows = [
+                r for r in src.values() if r.get("user_id", self.state.default_user_id) == uid and r["expires_at"] > now
+            ]
+            rows.sort(key=lambda r: r.get("created_at", now), reverse=is_merged)
+            if is_merged:
+                rows = rows[:10]
+            out = [
+                (
+                    r["id"],
+                    r["filename"],
+                    r["file_size"],
+                    r["page_count"],
+                    r.get("created_at", now),
+                    max(0, int((r["expires_at"] - now).total_seconds())),
+                )
+                for r in rows
+            ]
+            return FakeResult(out)
+
+        if norm.startswith("DELETE FROM uploaded_files WHERE id=%s AND user_id=%s RETURNING s3_key"):
+            fid, uid = params
+            row = self.state.uploaded.get(fid)
+            if row and row.get("user_id", self.state.default_user_id) == uid:
+                del self.state.uploaded[fid]
+                return FakeResult([(row["s3_key"],)], rowcount=1)
+            return FakeResult([])
+
+        if norm.startswith("SELECT 1 FROM uploaded_files WHERE s3_key=%s LIMIT 1"):
+            sk = params[0]
+            if any(r["s3_key"] == sk for r in self.state.uploaded.values()):
+                return FakeResult([(1,)])
+            return FakeResult([])
+
+        if norm.startswith("SELECT DISTINCT s3_key FROM uploaded_files WHERE s3_key = ANY"):
+            wanted = set(params[0])
+            keys = sorted(
+                {r["s3_key"] for r in self.state.uploaded.values() if r["s3_key"] in wanted and r["expires_at"] >= now}
+            )
+            return FakeResult([(k,) for k in keys])
+
         if norm.startswith("SELECT id, page_count, GREATEST("):
-            sh = params[0]
+            uid, sh = params
             for row in self.state.merged.values():
-                if row["source_hash"] == sh and row["expires_at"] > now:
+                if (
+                    row.get("user_id", self.state.default_user_id) == uid
+                    and row["source_hash"] == sh
+                    and row["expires_at"] > now
+                ):
                     remaining = max(0, int((row["expires_at"] - now).total_seconds()))
                     return FakeResult([(row["id"], row["page_count"], remaining)])
             return FakeResult([])
 
-        if norm.startswith("SELECT id::text, file_size, page_count, s3_key FROM uploaded_files WHERE id = ANY"):
-            wanted = set(params[0])
+        if norm.startswith("SELECT id::text, file_size, page_count, s3_key FROM uploaded_files WHERE user_id=%s"):
+            uid, wanted_list = params
+            wanted = set(wanted_list)
             rows = [
                 (r["id"], r["file_size"], r["page_count"], r["s3_key"])
                 for r in self.state.uploaded.values()
-                if r["id"] in wanted and r["expires_at"] > now
+                if r.get("user_id", self.state.default_user_id) == uid and r["id"] in wanted and r["expires_at"] > now
             ]
             return FakeResult(rows)
 
-        if norm.startswith("DELETE FROM merged_files WHERE id=%s RETURNING s3_key"):
-            mid = params[0]
-            row = self.state.merged.pop(mid, None)
-            if row:
+        if norm.startswith("DELETE FROM merged_files WHERE id=%s AND user_id=%s RETURNING s3_key"):
+            mid, uid = params
+            row = self.state.merged.get(mid)
+            if row and row.get("user_id", self.state.default_user_id) == uid:
+                del self.state.merged[mid]
                 return FakeResult([(row["s3_key"],)], rowcount=1)
             return FakeResult([])
 
-        if norm.startswith("DELETE FROM merged_files WHERE source_hash=%s AND expires_at <= NOW() RETURNING s3_key"):
-            sh = params[0]
+        if norm.startswith("DELETE FROM merged_files WHERE user_id=%s AND source_hash=%s AND expires_at <= NOW()"):
+            uid, sh = params
             for mid, row in list(self.state.merged.items()):
-                if row["source_hash"] == sh and row["expires_at"] <= now:
+                if (
+                    row.get("user_id", self.state.default_user_id) == uid
+                    and row["source_hash"] == sh
+                    and row["expires_at"] <= now
+                ):
                     del self.state.merged[mid]
                     return FakeResult([(row["s3_key"],)], rowcount=1)
             return FakeResult([])
 
         if norm.startswith("INSERT INTO merged_files"):
-            mid, sh, filename, size, pages, s3_key, ttl = params
+            mid, uid, sh, filename, size, pages, s3_key, ttl = params
             if self.state.force_race_source_hash == sh or any(
-                r["source_hash"] == sh for r in self.state.merged.values()
+                r.get("user_id", self.state.default_user_id) == uid and r["source_hash"] == sh
+                for r in self.state.merged.values()
             ):
                 return FakeResult([])
             self.state.merged[mid] = {
                 "id": mid,
+                "user_id": uid,
                 "source_hash": sh,
                 "filename": filename,
                 "file_size": size,
                 "page_count": pages,
                 "s3_key": s3_key,
+                "created_at": now,
                 "expires_at": now + timedelta(seconds=ttl),
             }
             return FakeResult([(mid,)], rowcount=1)
 
-        if norm.startswith("SELECT id, page_count FROM merged_files WHERE source_hash=%s"):
-            sh = params[0]
+        if norm.startswith("SELECT id, page_count FROM merged_files WHERE user_id=%s AND source_hash=%s"):
+            uid, sh = params
             for row in self.state.merged.values():
-                if row["source_hash"] == sh:
+                if row.get("user_id", self.state.default_user_id) == uid and row["source_hash"] == sh:
                     return FakeResult([(row["id"], row["page_count"])])
             return FakeResult([])
 
-        if norm.startswith("SELECT filename, s3_key FROM merged_files WHERE id=%s AND expires_at > NOW()"):
+        if norm.startswith(
+            "SELECT user_id::text, filename, s3_key FROM merged_files WHERE id=%s AND expires_at > NOW()"
+        ):
             mid = params[0]
             row = self.state.merged.get(mid)
             if row and row["expires_at"] > now:
-                return FakeResult([(row["filename"], row["s3_key"])])
+                return FakeResult([(row.get("user_id", self.state.default_user_id), row["filename"], row["s3_key"])])
             return FakeResult([])
 
         if norm.startswith("SELECT id, s3_key FROM uploaded_files WHERE expires_at < NOW()"):
@@ -258,6 +357,17 @@ class FakeConn:
         raise AssertionError(f"Unhandled SQL in FakeConn: {norm}")
 
 
+def authenticate_test_client(client, fake_redis, fake_db, user_id=None, email="tester@example.com"):
+    import json as _json
+
+    uid = user_id or fake_db.default_user_id
+    fake_db.users[uid] = {"id": uid, "email": email, "password_hash": "pbkdf2:sha256:stub"}
+    token = f"tok-{uid}"
+    fake_redis.setex(f"sess:{token}", 3600, _json.dumps({"user_id": uid, "email": email}))
+    client.set_cookie(otter_app.SESSION_COOKIE_NAME, token)
+    return uid
+
+
 @pytest.fixture
 def env(monkeypatch):
     fake_redis = FakeRedis()
@@ -276,6 +386,7 @@ def env(monkeypatch):
     monkeypatch.setattr(otter_app, "db", lambda: FakeConn(fake_db))
 
     client = otter_app.app.test_client()
+    authenticate_test_client(client, fake_redis, fake_db)
     return client, fake_redis, fake_s3, fake_db
 
 
@@ -328,7 +439,8 @@ def test_upload_validation_and_success(env):
     assert body["pages"] == 2
     assert body["filename"] == "doc.pdf"
     fid = body["file_id"]
-    assert ("test-bucket", f"uploads/{fid}.pdf") in fake_s3.objects
+    uid = fake_db.default_user_id
+    assert ("test-bucket", f"uploads/{uid}/{fid}.pdf") in fake_s3.objects
     assert fid in fake_db.uploaded
 
 
@@ -374,7 +486,8 @@ def test_merge_and_download_flow(env):
 
     # Verify merged PDF pages in FakeS3 match combined pages
     merged_id = fake_redis.get(f"dl:{j2['download_token']}")
-    merged_bytes = fake_s3.objects[("test-bucket", f"merged/{merged_id}.pdf")]
+    uid = fake_db.default_user_id
+    merged_bytes = fake_s3.objects[("test-bucket", f"merged/{uid}/{merged_id}.pdf")]
     assert len(PdfReader(io.BytesIO(merged_bytes)).pages) == 4
 
     # Expired token returns 410

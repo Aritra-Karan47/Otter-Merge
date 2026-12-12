@@ -28,13 +28,27 @@ def test_e2e_containers(monkeypatch):
     assert client.get("/healthz").status_code == 200
     assert otter_app.cache().ping() is True
 
+    reg = client.post("/api/auth/register", json={"email": "e2e@example.com", "password": "password123"})
+    assert reg.status_code == 201, reg.get_data(as_text=True)
+    user_id = reg.get_json()["user"]["id"]
+
     r1 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes()), "a.pdf")})
     assert r1.status_code == 201, r1.get_data(as_text=True)
     id1 = r1.get_json()["file_id"]
 
-    r2 = client.post("/api/upload", data={"file": (io.BytesIO(make_pdf_bytes()), "b.pdf")})
+    # Second upload uses distinct PDF so both S3 keys exist cleanly
+    w2 = PdfWriter()
+    w2.add_blank_page(width=250, height=200)
+    b2 = io.BytesIO()
+    w2.write(b2)
+    w2.close()
+    r2 = client.post("/api/upload", data={"file": (io.BytesIO(b2.getvalue()), "b.pdf")})
     assert r2.status_code == 201, r2.get_data(as_text=True)
     id2 = r2.get_json()["file_id"]
+
+    listed = client.get("/api/files")
+    assert listed.status_code == 200
+    assert len(listed.get_json()["uploads"]) == 2
 
     m1 = client.post("/api/merge", json={"file_ids": [id1, id2]})
     assert m1.status_code == 200, m1.get_data(as_text=True)
@@ -69,6 +83,6 @@ def test_e2e_containers(monkeypatch):
         "merged_files_deleted": 1,
         "bucket_orphans_deleted": 0,
     }
-    assert otter_app.s3_get_bytes(f"uploads/{id1}.pdf") is None
-    assert otter_app.s3_get_bytes(f"uploads/{id2}.pdf") is None
-    assert otter_app.s3_get_bytes(f"merged/{merged_id}.pdf") is None
+    assert otter_app.s3_get_bytes(f"uploads/{user_id}/{id1}.pdf") is None
+    assert otter_app.s3_get_bytes(f"uploads/{user_id}/{id2}.pdf") is None
+    assert otter_app.s3_get_bytes(f"merged/{user_id}/{merged_id}.pdf") is None
