@@ -226,14 +226,15 @@ def test_orphan_rollback_race_and_dedupe_fallback(env, monkeypatch):
     class RaceDBConn(FakeConn):
         def execute(self, sql, params=None):
             norm = " ".join(sql.split())
-            if norm.startswith("SELECT id, page_count FROM merged_files WHERE user_id=%s AND source_hash=%s"):
+            if norm.startswith("SELECT id, page_count FROM merged_files WHERE user_id=%s AND room_id IS NULL"):
                 return super().execute(sql, params)
-            if norm.startswith("DELETE FROM merged_files WHERE user_id=%s AND source_hash=%s AND expires_at <= NOW()"):
+            if norm.startswith("DELETE FROM merged_files WHERE user_id=%s AND room_id IS NULL"):
                 res = super().execute(sql, params)
                 # Another worker inserted winner right after expired check
                 fake_db.merged[winner_id] = {
                     "id": winner_id,
                     "user_id": uid,
+                    "room_id": None,
                     "source_hash": source_hash,
                     "filename": "winner.pdf",
                     "file_size": 100,

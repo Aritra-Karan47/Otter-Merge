@@ -139,6 +139,8 @@ class FakeResult:
 class FakeDBState:
     def __init__(self):
         self.users = {}
+        self.rooms = {}
+        self.room_members = {}
         self.uploaded = {}
         self.merged = {}
         self.force_race_source_hash = None
@@ -176,21 +178,106 @@ class FakeConn:
                     return FakeResult([(u["id"], u["email"], u["password_hash"])])
             return FakeResult([])
 
+        if norm.startswith("INSERT INTO rooms"):
+            rid, code, name, created_by, ttl = params
+            if any(r["code"] == code for r in self.state.rooms.values()):
+                return FakeResult([])
+            self.state.rooms[rid] = {
+                "id": rid,
+                "code": code,
+                "name": name,
+                "created_by": created_by,
+                "created_at": now,
+                "expires_at": now + timedelta(seconds=ttl),
+            }
+            return FakeResult([(code,)], rowcount=1)
+
+        if norm.startswith("INSERT INTO room_members"):
+            if "role" in norm and "'owner'" in norm:
+                rid, uid = params
+                role = "owner"
+            elif "role" in norm and "'member'" in norm:
+                rid, uid = params
+                role = "member"
+            else:
+                rid, uid, role = params
+            self.state.room_members.setdefault(
+                (rid, uid), {"room_id": rid, "user_id": uid, "role": role, "joined_at": now}
+            )
+            return FakeResult(rowcount=1)
+
+        if norm.startswith("SELECT r.id::text, r.code, r.name, GREATEST"):
+            code, uid = params
+            for r in self.state.rooms.values():
+                if r["code"] == code and r["expires_at"] > now and (r["id"], uid) in self.state.room_members:
+                    rem = max(0, int((r["expires_at"] - now).total_seconds()))
+                    return FakeResult([(r["id"], r["code"], r["name"], rem)])
+            return FakeResult([])
+
+        if norm.startswith("SELECT id::text, code, name, GREATEST"):
+            code = params[0]
+            for r in self.state.rooms.values():
+                if r["code"] == code and r["expires_at"] > now:
+                    rem = max(0, int((r["expires_at"] - now).total_seconds()))
+                    return FakeResult([(r["id"], r["code"], r["name"], rem)])
+            return FakeResult([])
+
+        if norm.startswith("SELECT u.id::text, u.email, rm.role FROM room_members"):
+            rid = params[0]
+            members = [m for (r_id, _), m in self.state.room_members.items() if r_id == rid]
+            members.sort(key=lambda m: m["joined_at"])
+            rows = []
+            for m in members:
+                u = self.state.users.get(m["user_id"], {})
+                rows.append((m["user_id"], u.get("email", ""), m["role"]))
+            return FakeResult(rows)
+
+        if norm.startswith("SELECT 1 FROM room_members WHERE room_id=%s AND user_id=%s"):
+            rid, uid = params
+            return FakeResult([(1,)]) if (rid, uid) in self.state.room_members else FakeResult([])
+
+        if norm.startswith("SELECT COALESCE(MAX(position), -1) + 1 FROM uploaded_files WHERE room_id=%s"):
+            rid = params[0]
+            pos = [
+                r.get("position", 0)
+                for r in self.state.uploaded.values()
+                if r.get("room_id") == rid and r["expires_at"] > now
+            ]
+            return FakeResult([((max(pos) + 1) if pos else 0,)])
+
+        if norm.startswith("SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM uploaded_files WHERE room_id=%s"):
+            rid = params[0]
+            rows = [r for r in self.state.uploaded.values() if r.get("room_id") == rid and r["expires_at"] > now]
+            return FakeResult([(len(rows), sum(r["file_size"] for r in rows))])
+
         if norm.startswith("SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM uploaded_files WHERE user_id=%s"):
             uid = params[0]
             rows = [
                 r
                 for r in self.state.uploaded.values()
-                if r.get("user_id", self.state.default_user_id) == uid and r["expires_at"] > now
+                if r.get("user_id", self.state.default_user_id) == uid
+                and r.get("room_id") is None
+                and r["expires_at"] > now
             ]
             return FakeResult([(len(rows), sum(r["file_size"] for r in rows))])
 
-        if norm.startswith("SELECT s3_key FROM uploaded_files WHERE user_id=%s AND content_hash=%s"):
+        if norm.startswith("SELECT s3_key FROM uploaded_files WHERE room_id=%s AND content_hash=%s"):
+            rid, ch = params
+            matches = [
+                r
+                for r in self.state.uploaded.values()
+                if r.get("room_id") == rid and r.get("content_hash") == ch and r["expires_at"] > now
+            ]
+            matches.sort(key=lambda r: r["expires_at"], reverse=True)
+            return FakeResult([(matches[0]["s3_key"],)]) if matches else FakeResult([])
+
+        if norm.startswith("SELECT s3_key FROM uploaded_files WHERE user_id=%s AND room_id IS NULL"):
             uid, ch = params
             matches = [
                 r
                 for r in self.state.uploaded.values()
                 if r.get("user_id", self.state.default_user_id) == uid
+                and r.get("room_id") is None
                 and r.get("content_hash") == ch
                 and r["expires_at"] > now
             ]
@@ -198,10 +285,13 @@ class FakeConn:
             return FakeResult([(matches[0]["s3_key"],)]) if matches else FakeResult([])
 
         if norm.startswith("INSERT INTO uploaded_files"):
-            fid, uid, filename, size, pages, ch, s3_key, ttl = params
+            fid, uid, rid, pos, email, filename, size, pages, ch, s3_key, ttl = params
             self.state.uploaded[fid] = {
                 "id": fid,
                 "user_id": uid,
+                "room_id": rid,
+                "position": pos,
+                "uploaded_by_email": email,
                 "filename": filename,
                 "file_size": size,
                 "page_count": pages,
@@ -212,16 +302,54 @@ class FakeConn:
             }
             return FakeResult(rowcount=1)
 
-        if norm.startswith("SELECT id::text, filename, file_size, page_count, created_at, GREATEST"):
-            uid = params[0]
-            is_merged = "FROM merged_files" in norm
-            src = self.state.merged if is_merged else self.state.uploaded
-            rows = [
-                r for r in src.values() if r.get("user_id", self.state.default_user_id) == uid and r["expires_at"] > now
+        if norm.startswith("UPDATE uploaded_files SET position=%s WHERE id=%s AND room_id=%s"):
+            pos, fid, rid = params
+            row = self.state.uploaded.get(fid)
+            if row and row.get("room_id") == rid:
+                row["position"] = pos
+                return FakeResult(rowcount=1)
+            return FakeResult(rowcount=0)
+
+        if norm.startswith("SELECT id::text, filename, file_size, page_count, position,"):
+            rid = params[0]
+            rows = [r for r in self.state.uploaded.values() if r.get("room_id") == rid and r["expires_at"] > now]
+            rows.sort(key=lambda r: (r.get("position", 0), r.get("created_at", now)))
+            out = [
+                (
+                    r["id"],
+                    r["filename"],
+                    r["file_size"],
+                    r["page_count"],
+                    r.get("position", 0),
+                    r.get("uploaded_by_email") or "",
+                    r.get("user_id", self.state.default_user_id),
+                    r.get("created_at", now),
+                    max(0, int((r["expires_at"] - now).total_seconds())),
+                )
+                for r in rows
             ]
+            return FakeResult(out)
+
+        if norm.startswith("SELECT id::text, filename, file_size, page_count, created_at, GREATEST"):
+            val = params[0]
+            is_merged = "FROM merged_files" in norm
+            is_room = "WHERE room_id=%s" in norm
+            src = self.state.merged if is_merged else self.state.uploaded
+            if is_room:
+                rows = [r for r in src.values() if r.get("room_id") == val and r["expires_at"] > now]
+                limit = 5 if is_merged else None
+            else:
+                rows = [
+                    r
+                    for r in src.values()
+                    if r.get("user_id", self.state.default_user_id) == val
+                    and r.get("room_id") is None
+                    and r["expires_at"] > now
+                ]
+                limit = 10 if is_merged else None
             rows.sort(key=lambda r: r.get("created_at", now), reverse=is_merged)
-            if is_merged:
-                rows = rows[:10]
+            if limit:
+                rows = rows[:limit]
             out = [
                 (
                     r["id"],
@@ -235,11 +363,17 @@ class FakeConn:
             ]
             return FakeResult(out)
 
-        if norm.startswith("DELETE FROM uploaded_files WHERE id=%s AND user_id=%s RETURNING s3_key"):
-            fid, uid = params
+        if norm.startswith("SELECT user_id::text, room_id::text, s3_key FROM uploaded_files WHERE id=%s"):
+            fid = params[0]
             row = self.state.uploaded.get(fid)
-            if row and row.get("user_id", self.state.default_user_id) == uid:
-                del self.state.uploaded[fid]
+            if row:
+                return FakeResult([(row.get("user_id", self.state.default_user_id), row.get("room_id"), row["s3_key"])])
+            return FakeResult([])
+
+        if norm.startswith("DELETE FROM uploaded_files WHERE id=%s RETURNING s3_key"):
+            fid = params[0]
+            row = self.state.uploaded.pop(fid, None)
+            if row:
                 return FakeResult([(row["s3_key"],)], rowcount=1)
             return FakeResult([])
 
@@ -257,10 +391,18 @@ class FakeConn:
             return FakeResult([(k,) for k in keys])
 
         if norm.startswith("SELECT id, page_count, GREATEST("):
+            if "WHERE room_id=%s" in norm:
+                rid, sh = params
+                for row in self.state.merged.values():
+                    if row.get("room_id") == rid and row["source_hash"] == sh and row["expires_at"] > now:
+                        rem = max(0, int((row["expires_at"] - now).total_seconds()))
+                        return FakeResult([(row["id"], row["page_count"], rem)])
+                return FakeResult([])
             uid, sh = params
             for row in self.state.merged.values():
                 if (
                     row.get("user_id", self.state.default_user_id) == uid
+                    and row.get("room_id") is None
                     and row["source_hash"] == sh
                     and row["expires_at"] > now
                 ):
@@ -268,29 +410,50 @@ class FakeConn:
                     return FakeResult([(row["id"], row["page_count"], remaining)])
             return FakeResult([])
 
+        if norm.startswith("SELECT id::text, file_size, page_count, s3_key FROM uploaded_files WHERE room_id=%s"):
+            rid, wanted_list = params
+            wanted = set(wanted_list)
+            rows = [
+                (r["id"], r["file_size"], r["page_count"], r["s3_key"])
+                for r in self.state.uploaded.values()
+                if r.get("room_id") == rid and r["id"] in wanted and r["expires_at"] > now
+            ]
+            return FakeResult(rows)
+
         if norm.startswith("SELECT id::text, file_size, page_count, s3_key FROM uploaded_files WHERE user_id=%s"):
             uid, wanted_list = params
             wanted = set(wanted_list)
             rows = [
                 (r["id"], r["file_size"], r["page_count"], r["s3_key"])
                 for r in self.state.uploaded.values()
-                if r.get("user_id", self.state.default_user_id) == uid and r["id"] in wanted and r["expires_at"] > now
+                if r.get("user_id", self.state.default_user_id) == uid
+                and r.get("room_id") is None
+                and r["id"] in wanted
+                and r["expires_at"] > now
             ]
             return FakeResult(rows)
 
-        if norm.startswith("DELETE FROM merged_files WHERE id=%s AND user_id=%s RETURNING s3_key"):
-            mid, uid = params
-            row = self.state.merged.get(mid)
-            if row and row.get("user_id", self.state.default_user_id) == uid:
-                del self.state.merged[mid]
+        if norm.startswith("DELETE FROM merged_files WHERE id=%s RETURNING s3_key"):
+            mid = params[0]
+            row = self.state.merged.pop(mid, None)
+            if row:
                 return FakeResult([(row["s3_key"],)], rowcount=1)
             return FakeResult([])
 
-        if norm.startswith("DELETE FROM merged_files WHERE user_id=%s AND source_hash=%s AND expires_at <= NOW()"):
+        if norm.startswith("DELETE FROM merged_files WHERE room_id=%s AND source_hash=%s AND expires_at <= NOW()"):
+            rid, sh = params
+            for mid, row in list(self.state.merged.items()):
+                if row.get("room_id") == rid and row["source_hash"] == sh and row["expires_at"] <= now:
+                    del self.state.merged[mid]
+                    return FakeResult([(row["s3_key"],)], rowcount=1)
+            return FakeResult([])
+
+        if norm.startswith("DELETE FROM merged_files WHERE user_id=%s AND room_id IS NULL"):
             uid, sh = params
             for mid, row in list(self.state.merged.items()):
                 if (
                     row.get("user_id", self.state.default_user_id) == uid
+                    and row.get("room_id") is None
                     and row["source_hash"] == sh
                     and row["expires_at"] <= now
                 ):
@@ -299,15 +462,27 @@ class FakeConn:
             return FakeResult([])
 
         if norm.startswith("INSERT INTO merged_files"):
-            mid, uid, sh, filename, size, pages, s3_key, ttl = params
+            if "VALUES (%s, %s, NULL," in norm:
+                mid, uid, sh, filename, size, pages, s3_key, ttl = params
+                rid = None
+            else:
+                mid, uid, rid, sh, filename, size, pages, s3_key, ttl = params
             if self.state.force_race_source_hash == sh or any(
-                r.get("user_id", self.state.default_user_id) == uid and r["source_hash"] == sh
+                (
+                    (
+                        r.get("room_id") == rid
+                        if rid is not None
+                        else r.get("user_id", self.state.default_user_id) == uid
+                    )
+                    and r["source_hash"] == sh
+                )
                 for r in self.state.merged.values()
             ):
                 return FakeResult([])
             self.state.merged[mid] = {
                 "id": mid,
                 "user_id": uid,
+                "room_id": rid,
                 "source_hash": sh,
                 "filename": filename,
                 "file_size": size,
@@ -318,20 +493,40 @@ class FakeConn:
             }
             return FakeResult([(mid,)], rowcount=1)
 
-        if norm.startswith("SELECT id, page_count FROM merged_files WHERE user_id=%s AND source_hash=%s"):
+        if norm.startswith("SELECT id, page_count FROM merged_files WHERE room_id=%s AND source_hash=%s"):
+            rid, sh = params
+            for row in self.state.merged.values():
+                if row.get("room_id") == rid and row["source_hash"] == sh:
+                    return FakeResult([(row["id"], row["page_count"])])
+            return FakeResult([])
+
+        if norm.startswith("SELECT id, page_count FROM merged_files WHERE user_id=%s AND room_id IS NULL"):
             uid, sh = params
             for row in self.state.merged.values():
-                if row.get("user_id", self.state.default_user_id) == uid and row["source_hash"] == sh:
+                if (
+                    row.get("user_id", self.state.default_user_id) == uid
+                    and row.get("room_id") is None
+                    and row["source_hash"] == sh
+                ):
                     return FakeResult([(row["id"], row["page_count"])])
             return FakeResult([])
 
         if norm.startswith(
-            "SELECT user_id::text, filename, s3_key FROM merged_files WHERE id=%s AND expires_at > NOW()"
+            "SELECT user_id::text, room_id::text, filename, s3_key FROM merged_files WHERE id=%s AND expires_at > NOW()"
         ):
             mid = params[0]
             row = self.state.merged.get(mid)
             if row and row["expires_at"] > now:
-                return FakeResult([(row.get("user_id", self.state.default_user_id), row["filename"], row["s3_key"])])
+                return FakeResult(
+                    [
+                        (
+                            row.get("user_id", self.state.default_user_id),
+                            row.get("room_id"),
+                            row["filename"],
+                            row["s3_key"],
+                        )
+                    ]
+                )
             return FakeResult([])
 
         if norm.startswith("SELECT id, s3_key FROM uploaded_files WHERE expires_at < NOW()"):
@@ -353,6 +548,14 @@ class FakeConn:
             ids = set(params[0])
             count = sum(1 for k in list(self.state.merged) if k in ids and self.state.merged.pop(k, None) is not None)
             return FakeResult(rowcount=count)
+
+        if norm.startswith("DELETE FROM rooms WHERE expires_at < NOW()"):
+            expired = [rid for rid, r in self.state.rooms.items() if r["expires_at"] < now]
+            for rid in expired:
+                del self.state.rooms[rid]
+                for key in [k for k in self.state.room_members if k[0] == rid]:
+                    del self.state.room_members[key]
+            return FakeResult(rowcount=len(expired))
 
         raise AssertionError(f"Unhandled SQL in FakeConn: {norm}")
 

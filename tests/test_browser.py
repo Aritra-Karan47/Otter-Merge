@@ -685,3 +685,151 @@ def test_auth_ui_workspace_hydration_and_remote_delete(live_url):
             await browser.close()
 
     asyncio.run(_run())
+
+
+@pytest.mark.browser
+def test_shared_room_create_join_reorder_and_shared_download(live_url):
+    from playwright.async_api import async_playwright
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+
+            state = {
+                "order": ["00000000-0000-4000-8000-000000000201", "00000000-0000-4000-8000-000000000202"],
+                "merged": False,
+                "uploads": {
+                    "00000000-0000-4000-8000-000000000201": {
+                        "file_id": "00000000-0000-4000-8000-000000000201",
+                        "filename": "alice-part.pdf",
+                        "file_size": 1024,
+                        "pages": 2,
+                        "uploaded_by": "alice@example.com",
+                        "expires_in": 3600,
+                    },
+                    "00000000-0000-4000-8000-000000000202": {
+                        "file_id": "00000000-0000-4000-8000-000000000202",
+                        "filename": "bob-part.pdf",
+                        "file_size": 2048,
+                        "pages": 3,
+                        "uploaded_by": "bob@example.com",
+                        "expires_in": 3600,
+                    },
+                },
+            }
+            seen_order_patch = []
+            seen_merge_body = []
+
+            async def handle_me(route):
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"user": {"id": "u-bob", "email": "bob@example.com"}}),
+                )
+
+            async def handle_files(route):
+                await route.fulfill(status=200, content_type="application/json", body='{"uploads":[],"merged":[]}')
+
+            async def handle_join(route):
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {"room": {"id": "r1", "code": "TEAM8899", "name": "Shared Merge Room", "expires_in": 86400}}
+                    ),
+                )
+
+            async def handle_room_get(route):
+                uploads = [
+                    {**state["uploads"][fid], "position": idx}
+                    for idx, fid in enumerate(state["order"])
+                    if fid in state["uploads"]
+                ]
+                latest = None
+                if state["merged"]:
+                    latest = {
+                        "merged_id": "m-room-1",
+                        "filename": "shared-deck.pdf",
+                        "pages": 5,
+                        "expires_in": 900,
+                        "download_token": "tokroom",
+                        "download_url": "/api/download/tokroom",
+                    }
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "room": {"id": "r1", "code": "TEAM8899", "name": "Shared Merge Room", "expires_in": 86400},
+                            "members": [
+                                {"user_id": "u-alice", "email": "alice@example.com", "role": "owner"},
+                                {"user_id": "u-bob", "email": "bob@example.com", "role": "member"},
+                            ],
+                            "uploads": uploads,
+                            "merged": [],
+                            "latest_merge": latest,
+                        }
+                    ),
+                )
+
+            async def handle_order(route):
+                body = route.request.post_data_json
+                seen_order_patch.append(body["file_ids"])
+                state["order"] = list(body["file_ids"])
+                await route.fulfill(status=200, content_type="application/json", body='{"ok": true}')
+
+            async def handle_merge(route):
+                seen_merge_body.append(route.request.post_data_json)
+                state["merged"] = True
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "download_token": "tokroom",
+                            "download_url": "/api/download/tokroom",
+                            "pages": 5,
+                            "cached": False,
+                            "expires_in": 900,
+                        }
+                    ),
+                )
+
+            await page.route("**/api/auth/me", handle_me)
+            await page.route("**/api/files", handle_files)
+            await page.route("**/api/rooms/TEAM8899/join", handle_join)
+            await page.route("**/api/rooms/TEAM8899/order", handle_order)
+            await page.route("**/api/rooms/TEAM8899", handle_room_get)
+            await page.route("**/api/merge", handle_merge)
+
+            await page.goto(live_url)
+            await page.locator("#join-room-code").fill("team8899")
+            await page.locator("#join-room-btn").click()
+
+            await page.locator("#room-active").wait_for(state="visible", timeout=3000)
+            assert await page.locator("#room-code-label").inner_text() == "TEAM8899"
+            assert "2 collaborators" in await page.locator("#room-meta").inner_text()
+            await page.locator(".item.done").nth(1).wait_for(timeout=3000)
+            assert "by alice@example.com" in await page.locator(".item .meta").first.inner_text()
+
+            # Move bob-part.pdf up -> persists room order via PATCH and merges with room_code
+            await page.locator('button[aria-label="Move bob-part.pdf up"]').click()
+            await page.wait_for_timeout(150)
+            assert seen_order_patch[-1] == [
+                "00000000-0000-4000-8000-000000000202",
+                "00000000-0000-4000-8000-000000000201",
+            ]
+
+            await page.locator("#merge").click()
+            await page.locator("#download").wait_for(state="visible", timeout=3000)
+            await page.locator("#preview-merged").wait_for(state="visible", timeout=3000)
+            assert seen_merge_body[0]["room_code"] == "TEAM8899"
+            assert seen_merge_body[0]["file_ids"] == [
+                "00000000-0000-4000-8000-000000000202",
+                "00000000-0000-4000-8000-000000000201",
+            ]
+
+            await browser.close()
+
+    asyncio.run(_run())
