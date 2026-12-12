@@ -345,12 +345,11 @@ def test_issue70_preview_select_reorder_and_merge(live_url):
             browser = await p.chromium.launch()
             page = await browser.new_page()
 
-            counter = {"n": 0}
             merged_payload = {}
 
             async def handle_upload(route):
-                counter["n"] += 1
-                n = counter["n"]
+                raw = route.request.post_data_buffer or b""
+                n = 1 if b"alpha.pdf" in raw else 2
                 pages = 4 if n == 1 else 3
                 await route.fulfill(
                     status=201,
@@ -396,6 +395,7 @@ def test_issue70_preview_select_reorder_and_merge(live_url):
             await page.locator('button[aria-label="Preview and select pages for alpha.pdf"]').click()
             await page.locator("#preview-modal").wait_for(state="visible", timeout=3000)
             assert await page.locator("#preview-grid .page-card.selected").count() == 4
+            assert await page.locator("#preview-grid .page-card.selected .order-badge").first.inner_text() == "#1"
 
             # Deselect page 2, move page 4 earlier -> order [1, 4, 3]
             await page.locator('input[aria-label="Select page 2"]').uncheck()
@@ -503,11 +503,14 @@ def test_frontend_enhancements_tooltips_spinner_dups_shortcuts_and_404(live_url)
                 drop.dispatchEvent(ev);
             }"""
 
-            # #21 uploading class + #19 tooltip title + #23 active beforeunload guard
+            # #21 uploading class + #19 tooltip title + filename display cap + #23 active beforeunload guard
             long_name = "very-long-quarterly-financial-statement-report-2026.pdf"
             await page.evaluate(drop_file_js, long_name)
             await page.locator(".item.uploading").wait_for(state="visible", timeout=3000)
-            assert await page.locator(".item .name").first.get_attribute("title") == long_name
+            name_el = page.locator(".item .name").first
+            assert await name_el.get_attribute("title") == long_name
+            displayed_name = await name_el.inner_text()
+            assert len(displayed_name) <= 42 and displayed_name.endswith("….pdf")
             assert await page.evaluate("window.dispatchEvent(new Event('beforeunload', {cancelable: true}))") is False
             gate_first.set()
             await page.locator(".item.done").first.wait_for(timeout=3000)
