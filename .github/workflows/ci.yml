@@ -17,7 +17,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "dev"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
       - name: Install Python dependencies
