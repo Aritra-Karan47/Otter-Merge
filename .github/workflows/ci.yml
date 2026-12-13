@@ -19,18 +19,19 @@ jobs:
     name: Lint & Frontend Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
+          activate-environment: true
           enable-cache: true
           cache-dependency-glob: "requirements*.txt"
-          cache-suffix: "dev"
-      - uses: actions/setup-node@v4
+          cache-suffix: "lint"
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
-      - name: Install Python dependencies
-        run: uv pip install -r requirements-dev.txt
+      - name: Install lint and template dependencies
+        run: uv pip install "ruff>=0.8" "flask>=3.0,<4"
       - run: ruff check .
       - run: ruff format --check .
       - run: python scripts/check_frontend.py
@@ -39,10 +40,11 @@ jobs:
     name: Unit Tests & Smoke Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
+          activate-environment: true
           enable-cache: true
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "dev"
@@ -55,10 +57,11 @@ jobs:
     name: Browser Tests (Playwright)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
+          activate-environment: true
           enable-cache: true
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "browser"
@@ -68,7 +71,7 @@ jobs:
         id: playwright-version
         run: echo "version=$(python -c "import importlib.metadata; print(importlib.metadata.version('playwright'))")" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright Chromium
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         id: playwright-cache
         with:
           path: ~/.cache/ms-playwright
@@ -99,10 +102,11 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
+          activate-environment: true
           enable-cache: true
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "dev"
@@ -140,10 +144,11 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
+          activate-environment: true
           enable-cache: true
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "e2e"
