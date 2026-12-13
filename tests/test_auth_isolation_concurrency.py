@@ -147,8 +147,9 @@ def env(monkeypatch):
     return fake_redis, fake_s3, fake_db
 
 
-def test_auth_register_login_logout_invalid_duplicate_and_bruteforce_429(env):
+def test_auth_register_login_logout_invalid_duplicate_and_bruteforce_429(env, monkeypatch):
     fake_redis, _, _ = env
+    monkeypatch.setattr(otter_app.time, "time", lambda: 1_700_000_010.0)
     client = otter_app.app.test_client()
 
     # Register succeeds (201) and sets HttpOnly session cookie
