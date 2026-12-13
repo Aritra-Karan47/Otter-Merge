@@ -31,8 +31,5 @@ jobs:
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "dev"
       - name: Install Python dependencies
-        run: |
-          uv venv .venv
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          uv pip install -r requirements-dev.txt
+        run: uv pip install -r requirements-dev.txt
       - run: pip-audit -r requirements.txt

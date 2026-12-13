@@ -21,10 +21,7 @@ jobs:
         with:
           node-version: "20"
       - name: Install Python dependencies
-        run: |
-          uv venv .venv
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          uv pip install -r requirements-dev.txt
+        run: uv pip install -r requirements-dev.txt
       - run: ruff check .
       - run: ruff format --check .
       - run: python scripts/check_frontend.py
@@ -41,10 +38,7 @@ jobs:
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "dev"
       - name: Install Python dependencies
-        run: |
-          uv venv .venv
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          uv pip install -r requirements-dev.txt
+        run: uv pip install -r requirements-dev.txt
       - run: python -m py_compile app.py
       - run: python -m pytest -m "not integration and not browser" --cov=app --cov-report=term-missing --cov-fail-under=85 -v
 
@@ -60,10 +54,7 @@ jobs:
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "browser"
       - name: Install Python dependencies
-        run: |
-          uv venv .venv
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          uv pip install -r requirements-dev.txt playwright
+        run: uv pip install -r requirements-dev.txt playwright
       - name: Get Playwright version
         id: playwright-version
         run: echo "version=$(python -c "import importlib.metadata; print(importlib.metadata.version('playwright'))")" >> "$GITHUB_OUTPUT"
@@ -107,10 +98,7 @@ jobs:
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "dev"
       - name: Install Python dependencies
-        run: |
-          uv venv .venv
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          uv pip install -r requirements-dev.txt
+        run: uv pip install -r requirements-dev.txt
       - name: Run Postgres schema tests
         env:
           CI_POSTGRES_URL: postgresql://otter:otter_password@localhost:5432/otter_test
@@ -151,10 +139,7 @@ jobs:
           cache-dependency-glob: "requirements*.txt"
           cache-suffix: "e2e"
       - name: Install Python dependencies
-        run: |
-          uv venv .venv
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          uv pip install -r requirements-dev.txt "moto[server]>=5.0"
+        run: uv pip install -r requirements-dev.txt "moto[server]>=5.0"
       - name: Start Moto S3 server and create test bucket
         env:
           AWS_ENDPOINT_URL_S3: http://127.0.0.1:9000
