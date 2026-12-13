@@ -10,7 +10,7 @@ import app as otter_app
 
 @pytest.fixture(scope="module")
 def live_url():
-    server = make_server("127.0.0.1", 0, otter_app.app)
+    server = make_server("127.0.0.1", 0, otter_app.app, threaded=True)
     port = server.server_port
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -832,6 +832,282 @@ def test_shared_room_create_join_reorder_and_shared_download(live_url):
                 "00000000-0000-4000-8000-000000000202",
                 "00000000-0000-4000-8000-000000000201",
             ]
+
+            await browser.close()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.browser
+def test_auth_signup_login_concurrent_uploads_and_logout(live_url):
+    from playwright.async_api import async_playwright
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+
+            state = {
+                "logged_in_email": None,
+                "users": {"taken@example.com": "password123"},
+                "uploaded": [],
+                "logout_calls": 0,
+            }
+            release_concurrent = asyncio.Event()
+            in_flight_uploads = []
+
+            async def handle_me(route):
+                if state["logged_in_email"]:
+                    await route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({"user": {"id": "u-1", "email": state["logged_in_email"]}}),
+                    )
+                else:
+                    await route.fulfill(
+                        status=401,
+                        content_type="application/json",
+                        body=json.dumps({"error": "Authentication required."}),
+                    )
+
+            async def handle_files(route):
+                if not state["logged_in_email"]:
+                    await route.fulfill(status=401, content_type="application/json", body="{}")
+                    return
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"uploads": state["uploaded"], "merged": []}),
+                )
+
+            async def handle_register(route):
+                body = route.request.post_data_json or {}
+                email = str(body.get("email") or "").strip().lower()
+                pw = str(body.get("password") or "")
+                if email in state["users"]:
+                    await route.fulfill(
+                        status=409,
+                        content_type="application/json",
+                        body=json.dumps({"error": "An account with this email already exists."}),
+                    )
+                    return
+                state["users"][email] = pw
+                state["logged_in_email"] = email
+                await route.fulfill(
+                    status=201,
+                    content_type="application/json",
+                    body=json.dumps({"user": {"id": "u-1", "email": email}}),
+                )
+
+            async def handle_login(route):
+                body = route.request.post_data_json or {}
+                email = str(body.get("email") or "").strip().lower()
+                pw = str(body.get("password") or "")
+                if state["users"].get(email) != pw:
+                    await route.fulfill(
+                        status=401,
+                        content_type="application/json",
+                        body=json.dumps({"error": "Invalid email or password."}),
+                    )
+                    return
+                state["logged_in_email"] = email
+                await route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"user": {"id": "u-1", "email": email}}),
+                )
+
+            async def handle_logout(route):
+                state["logout_calls"] += 1
+                state["logged_in_email"] = None
+                await route.fulfill(status=200, content_type="application/json", body='{"ok": true}')
+
+            async def handle_upload(route):
+                idx = len(in_flight_uploads) + 1
+                in_flight_uploads.append(idx)
+                if idx <= 2:
+                    await release_concurrent.wait()
+                item = {
+                    "file_id": f"00000000-0000-4000-8000-00000000030{idx}",
+                    "filename": f"doc{idx}.pdf",
+                    "file_size": 1024,
+                    "pages": 2,
+                    "expires_in": 3600,
+                }
+                state["uploaded"].append(item)
+                await route.fulfill(
+                    status=201,
+                    content_type="application/json",
+                    body=json.dumps(item),
+                )
+
+            await page.route("**/api/auth/me", handle_me)
+            await page.route("**/api/files", handle_files)
+            await page.route("**/api/auth/register", handle_register)
+            await page.route("**/api/auth/login", handle_login)
+            await page.route("**/api/auth/logout", handle_logout)
+            await page.route("**/api/upload", handle_upload)
+
+            await page.goto(live_url)
+            await page.locator("#auth-logged-out").wait_for(state="visible", timeout=3000)
+
+            # 1. Sign up: duplicate email shows 409 error, new email signs up and closes modal
+            await page.locator("#open-register").click()
+            await page.locator("#auth-modal").wait_for(state="visible", timeout=3000)
+            await page.locator("#auth-email").fill("taken@example.com")
+            await page.locator("#auth-password").fill("password123")
+            await page.locator("#auth-submit").click()
+            await page.locator("#auth-error").wait_for(state="visible", timeout=3000)
+            assert "already exists" in await page.locator("#auth-error").inner_text()
+
+            await page.locator("#auth-email").fill("alice@example.com")
+            await page.locator("#auth-password").fill("password123")
+            await page.locator("#auth-submit").click()
+            await page.locator("#auth-modal").wait_for(state="hidden", timeout=3000)
+            await page.locator("#auth-logged-in").wait_for(state="visible", timeout=3000)
+            assert "alice@example.com" in await page.locator("#user-email").inner_text()
+
+            # 2. Upload 4 PDFs concurrently (2 active uploads in-flight while 2 wait)
+            await page.set_input_files(
+                "#picker",
+                [
+                    make_file_payload("doc1.pdf"),
+                    make_file_payload("doc2.pdf"),
+                    make_file_payload("doc3.pdf"),
+                    make_file_payload("doc4.pdf"),
+                ],
+            )
+            await page.locator(".item.uploading").nth(1).wait_for(timeout=3000)
+            assert await page.locator(".item.uploading").count() == 2
+            assert await page.locator(".item .meta", has_text="Waiting…").count() == 2
+
+            release_concurrent.set()
+            await page.locator(".item.done").nth(3).wait_for(timeout=5000)
+            assert not await page.locator("#merge").is_disabled()
+
+            # 3. Log out: clears uploaded items and switches header to logged-out state
+            await page.locator("#logout-btn").click()
+            await page.locator("#auth-logged-out").wait_for(state="visible", timeout=3000)
+            assert state["logout_calls"] == 1
+            assert await page.locator("#list .item").count() == 0
+            assert "Signed out." in await page.locator("#status-text").inner_text()
+
+            # 4. Log in: invalid credentials (401) shows error, valid login hydrates workspace
+            await page.locator("#open-login").click()
+            await page.locator("#auth-modal").wait_for(state="visible", timeout=3000)
+            await page.locator("#auth-email").fill("alice@example.com")
+            await page.locator("#auth-password").fill("wrong-pass")
+            await page.locator("#auth-submit").click()
+            await page.locator("#auth-error").wait_for(state="visible", timeout=3000)
+            assert "Invalid email or password" in await page.locator("#auth-error").inner_text()
+
+            await page.locator("#auth-password").fill("password123")
+            await page.locator("#auth-submit").click()
+            await page.locator("#auth-modal").wait_for(state="hidden", timeout=3000)
+            await page.locator("#auth-logged-in").wait_for(state="visible", timeout=3000)
+            await page.locator(".item.done").nth(3).wait_for(timeout=5000)
+            assert "alice@example.com" in await page.locator("#user-email").inner_text()
+
+            await browser.close()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.browser
+def test_multi_user_browser_isolation_with_real_cookies(live_url, monkeypatch):
+    from playwright.async_api import async_playwright
+
+    from tests.test_app import FakeDBState
+    from tests.test_auth_isolation_concurrency import LockedFakeConn, LockedFakeRedis, LockedFakeS3, make_width_pdf
+
+    fake_redis = LockedFakeRedis()
+    fake_s3 = LockedFakeS3()
+    fake_db = FakeDBState()
+    db_lock = threading.RLock()
+
+    monkeypatch.setattr(otter_app, "AWS_BUCKET", "test-bucket")
+    monkeypatch.setattr(otter_app, "AWS_ENDPOINT_URL_S3", "https://s3.example.test")
+    monkeypatch.setattr(otter_app, "AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setattr(otter_app, "AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setattr(otter_app, "CRON_SECRET", "cron-secret-123")
+    monkeypatch.setattr(otter_app, "_schema_ready", True)
+    monkeypatch.setattr(otter_app, "CLEANUP_PROBABILITY", 0.0)
+    monkeypatch.setattr(otter_app, "cache", lambda: fake_redis)
+    monkeypatch.setattr(otter_app, "s3", lambda: fake_s3)
+    monkeypatch.setattr(otter_app, "db", lambda: LockedFakeConn(fake_db, db_lock))
+
+    pdf_a1 = {"name": "alice1.pdf", "mimeType": "application/pdf", "buffer": make_width_pdf([120])}
+    pdf_a2 = {"name": "alice2.pdf", "mimeType": "application/pdf", "buffer": make_width_pdf([140])}
+    pdf_b1 = {"name": "bob1.pdf", "mimeType": "application/pdf", "buffer": make_width_pdf([220])}
+    pdf_b2 = {"name": "bob2.pdf", "mimeType": "application/pdf", "buffer": make_width_pdf([240])}
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            ctx_a = await browser.new_context()
+            ctx_b = await browser.new_context()
+            page_a = await ctx_a.new_page()
+            page_b = await ctx_b.new_page()
+
+            # User A signs up, uploads 2 PDFs concurrently, and merges
+            await page_a.goto(live_url)
+            await page_a.locator("#open-register").click()
+            await page_a.locator("#auth-email").fill("alice-iso@example.com")
+            await page_a.locator("#auth-password").fill("password123")
+            await page_a.locator("#auth-submit").click()
+            await page_a.locator("#auth-logged-in").wait_for(state="visible", timeout=5000)
+
+            await page_a.set_input_files("#picker", [pdf_a1, pdf_a2])
+            await page_a.locator(".item.done").nth(1).wait_for(timeout=5000)
+            await page_a.locator("#merge").click()
+            await page_a.locator("#download").wait_for(state="visible", timeout=5000)
+            alice_dl_href = await page_a.locator("#download").get_attribute("href")
+            alice_file_ids = await page_a.evaluate(
+                "async () => (await (await fetch('/api/files')).json()).uploads.map(u => u.file_id)"
+            )
+            assert len(alice_file_ids) == 2
+
+            # User B in a separate browser context signs up and sees an empty isolated workspace
+            await page_b.goto(live_url)
+            await page_b.locator("#open-register").click()
+            await page_b.locator("#auth-email").fill("bob-iso@example.com")
+            await page_b.locator("#auth-password").fill("password123")
+            await page_b.locator("#auth-submit").click()
+            await page_b.locator("#auth-logged-in").wait_for(state="visible", timeout=5000)
+            assert await page_b.locator("#list .item").count() == 0
+
+            # User B cannot download User A's token or merge User A's file IDs from browser context B
+            dl_status = await page_b.evaluate(
+                "async (url) => (await fetch(url, {redirect: 'manual'})).status",
+                alice_dl_href,
+            )
+            # Cross-user download returns 404 (not 302 redirect)
+            assert dl_status == 404
+
+            merge_status = await page_b.evaluate(
+                """async (ids) => {
+                    const r = await fetch('/api/merge', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({file_ids: ids}),
+                    });
+                    return r.status;
+                }""",
+                alice_file_ids,
+            )
+            assert merge_status == 404
+
+            # User B uploads & merges their own PDFs, then logs out
+            await page_b.set_input_files("#picker", [pdf_b1, pdf_b2])
+            await page_b.locator(".item.done").nth(1).wait_for(timeout=5000)
+            await page_b.locator("#merge").click()
+            await page_b.locator("#download").wait_for(state="visible", timeout=5000)
+            bob_dl_href = await page_b.locator("#download").get_attribute("href")
+            assert bob_dl_href != alice_dl_href
+
+            await page_b.locator("#logout-btn").click()
+            await page_b.locator("#auth-logged-out").wait_for(state="visible", timeout=5000)
+            assert await page_b.locator("#list .item").count() == 0
 
             await browser.close()
 
