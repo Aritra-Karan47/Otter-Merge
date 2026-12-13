@@ -16,10 +16,10 @@ jobs:
     name: Secret Scan (Gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -27,13 +27,12 @@ jobs:
     name: Dependency Audit (pip-audit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
           enable-cache: true
           cache-dependency-glob: "requirements*.txt"
-          cache-suffix: "dev"
-      - name: Install Python dependencies
-        run: uv pip install -r requirements-dev.txt
-      - run: pip-audit -r requirements.txt
+          cache-suffix: "audit"
+      - name: Run pip-audit
+        run: uvx "pip-audit>=2.7" -r requirements.txt

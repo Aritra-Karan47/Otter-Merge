@@ -1,9 +1,39 @@
 """Validate templates/index.html markup and inline JavaScript syntax."""
 
+import ast
+import operator
 import os
 import subprocess
 import sys
 from html.parser import HTMLParser
+
+
+def _eval_int_expr(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        val = _eval_int_expr(node.operand)
+        return val if isinstance(node.op, ast.UAdd) else -val
+    if isinstance(node, ast.BinOp):
+        ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.FloorDiv: operator.floordiv}
+        fn = ops.get(type(node.op))
+        if fn is not None:
+            return fn(_eval_int_expr(node.left), _eval_int_expr(node.right))
+    raise ValueError("Unsupported AST expression for UPLOAD_TTL_SECONDS")
+
+
+def _read_upload_ttl(app_path, default=86400):
+    try:
+        with open(app_path, "r", encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename=app_path)
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "UPLOAD_TTL_SECONDS":
+                        return _eval_int_expr(node.value)
+    except (OSError, SyntaxError, ValueError):
+        pass
+    return default
 
 
 class IndexParser(HTMLParser):
@@ -49,15 +79,17 @@ class IndexParser(HTMLParser):
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if root not in sys.path:
-        sys.path.insert(0, root)
 
-    from flask import render_template
+    from flask import Flask, render_template
 
-    import app as otter_app
-
-    with otter_app.app.test_request_context():
-        html = render_template("index.html", upload_ttl=otter_app.UPLOAD_TTL_SECONDS)
+    frontend_app = Flask(
+        "check_frontend",
+        static_folder=os.path.join(root, "static"),
+        template_folder=os.path.join(root, "templates"),
+    )
+    upload_ttl = _read_upload_ttl(os.path.join(root, "app.py"))
+    with frontend_app.test_request_context():
+        html = render_template("index.html", upload_ttl=upload_ttl)
 
     parser = IndexParser()
     parser.feed(html)
