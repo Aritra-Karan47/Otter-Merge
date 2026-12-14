@@ -1,0 +1,56 @@
+name: Deploy Otter-Merge to AWS Lambda
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up AWS SAM CLI
+        uses: aws-sam-cli/setup-sam@v2
+        with:
+          use-installer: true
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-southeast-2
+
+      - name: Build SAM application
+        run: sam build
+
+      - name: Deploy to AWS Lambda
+        run: |
+          sam deploy \
+            --stack-name otter-merge-stack \
+            --region ap-southeast-2 \
+            --capabilities CAPABILITY_IAM \
+            --resolve-s3 \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              DatabaseUrl="${{ secrets.DATABASE_URL }}" \
+              LayerbaseUrl="${{ secrets.LAYERBASE_URL }}" \
+              CronSecret="${{ secrets.CRON_SECRET }}" \
+              S3Bucket="${{ secrets.S3_BUCKET }}" \
+              S3Region="${{ secrets.S3_REGION }}" \
+              S3AccessKeyId="${{ secrets.S3_ACCESS_KEY_ID }}" \
+              S3SecretAccessKey="${{ secrets.S3_SECRET_ACCESS_KEY }}" \
+              S3EndpointUrl="${{ secrets.S3_ENDPOINT_URL }}"
