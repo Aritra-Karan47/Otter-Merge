@@ -145,6 +145,9 @@
     .timeline-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; font-size: .88rem; }
     .shortcut-list { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: .88rem; align-items: center; }
     .shortcut-list kbd { padding: 3px 7px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: .8rem; }
+    .steps-hint { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: .8rem; color: var(--muted); flex-wrap: wrap; }
+    .step-pill { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); }
+    .step-pill.active { border-color: var(--accent); color: var(--accent); background: var(--tint); font-weight: 600; }
     .merge-opts { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: .85rem; color: var(--muted); }
     .merge-opt-check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; }
     .merge-opt-check input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
@@ -249,6 +252,14 @@
       </div>
     </section>
 
+    <div class="steps-hint" aria-label="Workflow steps">
+      <span id="step-upload" class="step-pill active">1. Upload PDFs</span>
+      <span aria-hidden="true">→</span>
+      <span id="step-arrange" class="step-pill">2. Arrange &amp; customize</span>
+      <span aria-hidden="true">→</span>
+      <span id="step-download" class="step-pill">3. Merge &amp; download</span>
+    </div>
+
     <label class="drop" id="drop" for="picker">
       <input id="picker" type="file" accept="application/pdf,.pdf" multiple>
       <svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -275,9 +286,9 @@
           <input id="output-name" type="text" placeholder="merged.pdf" autocomplete="off" spellcheck="false" maxlength="80">
         </div>
         <div class="actions">
-          <button id="timeline-btn" type="button" class="ghost" disabled>Timeline</button>
-          <button id="merge" type="button" disabled>Merge PDFs</button>
-          <button id="clear" type="button" class="ghost" disabled>Clear all</button>
+          <button id="timeline-btn" type="button" class="ghost" disabled title="Interleave pages across multiple PDFs">Timeline</button>
+          <button id="merge" type="button" disabled title="Combine selected PDFs into one file">Merge PDFs</button>
+          <button id="clear" type="button" class="ghost" disabled title="Remove all staged PDFs">Clear all</button>
         </div>
       </div>
       <div class="merge-opts">
@@ -1312,6 +1323,13 @@
         outputNameInput.disabled = merging;
         mergeBtn.disabled = merging || uploading || overSizeLimit || readyPages < 1 || (ready < 2 && !(ready === 1 && hasCustomPages));
         timelineBtn.disabled = merging || ready === 0;
+        const sUp = $("step-upload"), sArr = $("step-arrange"), sDl = $("step-download");
+        if (sUp && sArr && sDl) {
+          const hasResult = !resultActions.hidden;
+          sUp.classList.toggle("active", ready === 0 && !hasResult);
+          sArr.classList.toggle("active", ready > 0 && !hasResult);
+          sDl.classList.toggle("active", hasResult);
+        }
         clearBtn.disabled = merging || items.length === 0;
         syncTimer();
       }
