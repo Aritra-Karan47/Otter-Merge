@@ -19,7 +19,7 @@ def _upload_pdf(client, filename="doc.pdf", pages=2):
     return res.get_json()["file_id"]
 
 
-def test_issue102_per_page_rotation_and_validation(env):
+def test_issue102_per_page_rotation_and_validation(env):  # noqa: F811
     client, _r, s3, _db = env
     fid = _upload_pdf(client, "rot.pdf", pages=2)
 
@@ -44,7 +44,7 @@ def test_issue102_per_page_rotation_and_validation(env):
     assert reader.pages[1].rotation == 180
 
 
-def test_issue103_lossless_compression_and_validation(env):
+def test_issue103_lossless_compression_and_validation(env):  # noqa: F811
     client, _r, s3, _db = env
     fid1 = _upload_pdf(client, "a.pdf", pages=1)
     fid2 = _upload_pdf(client, "b.pdf", pages=1)
@@ -59,7 +59,7 @@ def test_issue103_lossless_compression_and_validation(env):
     assert len(reader.pages) == 2
 
 
-def test_issue104_password_encryption_and_validation(env):
+def test_issue104_password_encryption_and_validation(env):  # noqa: F811
     client, _r, s3, _db = env
     fid1 = _upload_pdf(client, "a.pdf", pages=1)
     fid2 = _upload_pdf(client, "b.pdf", pages=1)
@@ -77,7 +77,7 @@ def test_issue104_password_encryption_and_validation(env):
     assert len(reader.pages) == 2
 
 
-def test_issue105_purge_files_and_delete_account(env):
+def test_issue105_purge_files_and_delete_account(env):  # noqa: F811
     client, _r, s3, db = env
     _upload_pdf(client, "keep.pdf", pages=1)
     assert any(k[1].startswith("uploads/") for k in s3.objects)
@@ -98,7 +98,7 @@ def test_issue105_purge_files_and_delete_account(env):
     assert me.status_code == 401
 
 
-def test_issue107_in_pdf_annotations_and_validation(env):
+def test_issue107_in_pdf_annotations_and_validation(env):  # noqa: F811
     client, _r, s3, _db = env
     fid = _upload_pdf(client, "ann.pdf", pages=1)
 
