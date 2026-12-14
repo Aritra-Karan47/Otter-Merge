@@ -154,7 +154,8 @@
     .merge-opts input[type="password"] { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: .85rem; min-width: 180px; }
     .merge-opts input[type="password"]:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
     .annotate-wrap { position: relative; display: flex; justify-content: center; align-items: center; flex: 1; min-height: 0; overflow: auto; background: #070808; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-    .annotate-stage { position: relative; display: inline-block; max-width: 100%; }
+    .annotate-stage { position: relative; display: inline-block; max-width: 100%; min-width: 320px; min-height: 420px; background: #111; }
+    #annotate-modal { z-index: 60; }
     .annotate-stage img { display: block; max-width: 100%; max-height: 60vh; user-select: none; pointer-events: none; }
     .annotate-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
     .btn-sm.danger { border-color: rgba(255, 123, 114, 0.55); color: var(--bad); }
@@ -1942,7 +1943,13 @@
       function openAnnotateModal(item, pageNum) {
         annTarget = { item, pageNum };
         annotateSubtitle.textContent = `${truncateFilename(item.file.name, 40)} · Page ${pageNum}`;
-        annotateImg.src = (item._thumbs && item._thumbs[pageNum]) || "";
+        const thumbSrc = (item._thumbs && item._thumbs[pageNum]) || "";
+        annotateImg.onload = () => {
+          annotateCanvas.width = annotateImg.naturalWidth || 600;
+          annotateCanvas.height = annotateImg.naturalHeight || 800;
+          redrawAnnotateCanvas();
+        };
+        annotateImg.src = thumbSrc;
         annotateCanvas.width = annotateImg.naturalWidth || 600;
         annotateCanvas.height = annotateImg.naturalHeight || 800;
         setAnnTool("draw");
