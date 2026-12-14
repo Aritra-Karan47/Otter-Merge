@@ -41,7 +41,7 @@ def test_issue73_24h_ttl_constants_upload_and_cron_config(env):
     assert res.status_code == 201
     assert res.get_json()["expires_in"] == 86400
 
-    html = client.get("/").get_data(as_text=True)
+    html = client.get("/app").get_data(as_text=True)
     assert "(86400)" in html
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

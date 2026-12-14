@@ -89,23 +89,27 @@ def main():
     )
     upload_ttl = _read_upload_ttl(os.path.join(root, "app.py"))
     with frontend_app.test_request_context():
-        html = render_template("index.html", upload_ttl=upload_ttl)
+        pages = [
+            ("index.html", render_template("index.html", upload_ttl=upload_ttl)),
+            ("landing.html", render_template("landing.html")),
+        ]
 
-    parser = IndexParser()
-    parser.feed(html)
-    parser.close()
+    for name, html in pages:
+        parser = IndexParser()
+        parser.feed(html)
+        parser.close()
 
-    assert parser.styles and parser.styles[0].strip(), "Missing inline <style> in templates/index.html"
-    assert parser.scripts and parser.scripts[0].strip(), "Missing inline <script> in templates/index.html"
-    assert not any("style.css" in href for href in parser.links), "Unexpected external style.css reference"
-    assert not any("app.js" in src for src in parser.external_scripts), "Unexpected external app.js reference"
-    assert len(parser.ids) == len(set(parser.ids)), f"Duplicate element IDs found: {parser.ids}"
+        assert parser.styles and parser.styles[0].strip(), f"Missing inline <style> in templates/{name}"
+        assert parser.scripts and parser.scripts[0].strip(), f"Missing inline <script> in templates/{name}"
+        assert not any("style.css" in href for href in parser.links), f"Unexpected external style.css in {name}"
+        assert not any("app.js" in src for src in parser.external_scripts), f"Unexpected external app.js in {name}"
+        assert len(parser.ids) == len(set(parser.ids)), f"Duplicate element IDs in {name}: {parser.ids}"
 
-    js = "\n".join(parser.scripts)
-    proc = subprocess.run(["node", "--check"], input=js, text=True, capture_output=True)
-    if proc.returncode != 0:
-        print(proc.stderr, file=sys.stderr)
-        return proc.returncode
+        js = "\n".join(parser.scripts)
+        proc = subprocess.run(["node", "--check"], input=js, text=True, capture_output=True)
+        if proc.returncode != 0:
+            print(f"{name}: {proc.stderr}", file=sys.stderr)
+            return proc.returncode
 
     print("Frontend HTML/inline JS validation passed.")
     return 0

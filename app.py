@@ -567,6 +567,14 @@ def download_url(token):
 # Routes
 # --------------------------------------------------------------------------
 @app.get("/")
+def landing():
+    room_code = (request.args.get("room") or "").strip()
+    if room_code and ROOM_CODE_RE.match(room_code):
+        return redirect(f"/app?room={room_code.upper()}", code=302)
+    return render_template("landing.html")
+
+
+@app.get("/app")
 def index():
     return render_template("index.html", upload_ttl=UPLOAD_TTL_SECONDS)
 
