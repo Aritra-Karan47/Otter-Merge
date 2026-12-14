@@ -1130,10 +1130,28 @@ def test_landing_page_and_auth_redirect(live_url):
 
             await page.goto(live_url)
             assert "STATELESS" in await page.locator("h1.hero-title").inner_text()
-            assert await page.locator("#features .feature-card").count() == 4
+            assert await page.locator(".brand").inner_text() == "otter-merge"
+            body_colors = await page.evaluate(
+                "() => { const s = getComputedStyle(document.body); return [s.backgroundColor, s.color]; }"
+            )
+            assert body_colors == ["rgb(1, 1, 1)", "rgb(249, 254, 253)"]
+            landing_brand_font = await page.locator(".brand").evaluate(
+                """el => {
+                    const s = getComputedStyle(el);
+                    return {
+                        fontFamily: s.fontFamily,
+                        fontSize: s.fontSize,
+                        fontWeight: s.fontWeight,
+                        letterSpacing: s.letterSpacing,
+                        textTransform: s.textTransform,
+                    };
+                }"""
+            )
+            assert landing_brand_font["textTransform"] == "none"
+            assert await page.locator("#features, #workflow, #security, footer").count() == 0
             assert await page.locator(".otter-portrait").is_visible()
             assert (
-                await page.locator("#github a.github-card").get_attribute("href")
+                await page.locator("#nav-github").get_attribute("href")
                 == "https://github.com/Aritra-Karan47/Otter-Merge"
             )
             assert await page.locator("text=POWERED BY").count() == 0
@@ -1144,6 +1162,20 @@ def test_landing_page_and_auth_redirect(live_url):
             await page.wait_for_url("**/app?auth=register")
             await page.locator("#auth-modal").wait_for(state="visible", timeout=3000)
             assert await page.locator("#auth-modal-title").inner_text() == "Create account"
+
+            app_brand_font = await page.locator("header.head h1").evaluate(
+                """el => {
+                    const s = getComputedStyle(el);
+                    return {
+                        fontFamily: s.fontFamily,
+                        fontSize: s.fontSize,
+                        fontWeight: s.fontWeight,
+                        letterSpacing: s.letterSpacing,
+                        textTransform: s.textTransform,
+                    };
+                }"""
+            )
+            assert landing_brand_font == app_brand_font
 
             # Going back to / and clicking "Sign in to Otter" opens Sign in modal on /app
             await page.goto(live_url)
