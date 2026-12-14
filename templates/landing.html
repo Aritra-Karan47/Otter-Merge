@@ -96,6 +96,7 @@
       color: var(--ink);
       border: 1px solid var(--line);
       background: var(--surface);
+      white-space: nowrap;
       transition: border-color 0.15s, background-color 0.15s;
     }
 
@@ -114,6 +115,7 @@
       font-size: 0.94rem;
       font-weight: 700;
       border: 0;
+      white-space: nowrap;
       cursor: pointer;
       transition: transform 0.14s, background-color 0.15s, box-shadow 0.15s;
     }
@@ -246,41 +248,36 @@
     .otter-card {
       position: relative;
       width: 100%;
-      background: var(--green);
+      background: #0d120f;
       border: 3px solid var(--line);
       border-radius: 36px;
       padding: 0;
       box-shadow: 0 26px 60px rgba(35, 232, 122, 0.18);
       display: flex;
       flex-direction: column;
-      align-items: center;
+      align-items: stretch;
       overflow: hidden;
     }
 
     .otter-portrait {
       width: 100%;
-      aspect-ratio: 1 / 1;
+      aspect-ratio: 1 / 0.86;
       object-fit: cover;
+      object-position: center top;
       display: block;
       margin: 0;
-      position: relative;
-      z-index: 1;
     }
 
     .pill-tray {
-      position: relative;
-      z-index: 2;
-      width: calc(100% - 32px);
-      margin: -64px 16px 16px;
+      width: 100%;
+      margin: 0;
       background: #0d120f;
-      border: 1px solid var(--line);
-      border-radius: 24px;
-      padding: 14px 12px;
+      border-top: 1px solid var(--line);
+      padding: 14px 16px 16px;
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
       gap: 8px;
-      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
     }
 
     .chip {
@@ -421,7 +418,13 @@
     }
 
     @media (max-width: 640px) {
-      .topbar { padding: 18px 0 10px; }
+      .topbar { padding: 18px 0 10px; gap: 10px; }
+      .brand { font-size: 1.2rem; gap: 8px; }
+      .brand img { width: 38px; height: 38px; }
+      .nav-actions { gap: 8px; }
+      .nav-link { display: none; }
+      .nav-signin { padding: 8px 12px; font-size: 0.84rem; }
+      .nav-actions .btn-pill { padding: 8px 14px; font-size: 0.84rem; }
       .hero-title {
         flex-wrap: wrap;
         gap: 6px 12px;
