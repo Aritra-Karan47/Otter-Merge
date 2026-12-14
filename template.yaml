@@ -1,0 +1,53 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Otter-Merge stateless PDF workspace on AWS Lambda
+
+Globals:
+  Function:
+    Runtime: python3.11
+    MemorySize: 1024
+    Timeout: 60
+    Environment:
+      Variables:
+        SKIP_RUNTIME_DDL: "1"
+
+Resources:
+  OtterMergeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handler.http_handler
+      CodeUri: .
+      Events:
+        HttpApi:
+          Type: HttpApi
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+
+  OtterCleanupFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handler.cleanup_handler
+      CodeUri: .
+      MemorySize: 256
+      Timeout: 120
+      Events:
+        DailyCleanup:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 day)
+
+  Otter5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Alert on Otter-Merge Lambda errors
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref OtterMergeFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold

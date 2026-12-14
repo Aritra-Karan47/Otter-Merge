@@ -80,7 +80,9 @@ RATE_LIMITS = {  # (max requests, window seconds)
     "delete": (30, 60),
     "rooms": (30, 60),
 }
-CLEANUP_PROBABILITY = 0.02
+CLEANUP_PROBABILITY = 0.0 if os.environ.get("AWS_LAMBDA_FUNCTION_NAME") else 0.02
+SKIP_RUNTIME_DDL = os.environ.get("SKIP_RUNTIME_DDL", "1" if os.environ.get("AWS_LAMBDA_FUNCTION_NAME") else "0") == "1"
+AWS_SECRETS_ARN = os.environ.get("AWS_SECRETS_ARN", "")
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -118,8 +120,16 @@ BASE_CSP = (
 @app.before_request
 def _start():
     g.start = time.perf_counter()
-    g.request_id = request.headers.get("x-vercel-id") or uuid.uuid4().hex[:12]
+    g.request_id = (
+        request.headers.get("x-vercel-id") or request.headers.get("x-amzn-requestid") or uuid.uuid4().hex[:12]
+    )
     g.cache_hit = None
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.path.startswith("/api/"):
+        origin = request.headers.get("Origin")
+        if origin:
+            host_origin = request.host_url.rstrip("/")
+            if origin.rstrip("/") != host_origin:
+                raise ApiError(403, "Cross-origin request blocked.")
     g.file_count = None
     g.user_id = None
     g.user_email = None
@@ -196,10 +206,28 @@ def db():
     return psycopg.connect(DATABASE_URL, prepare_threshold=None, connect_timeout=10)
 
 
+def load_aws_secrets():
+    """Populate missing env config from AWS Secrets Manager when AWS_SECRETS_ARN is set."""
+    if not AWS_SECRETS_ARN:
+        return
+    try:
+        sm = boto3.client("secretsmanager")
+        resp = sm.get_secret_value(SecretId=AWS_SECRETS_ARN)
+        secret_str = resp.get("SecretString") or "{}"
+        data = json.loads(secret_str)
+        for key in ("DATABASE_URL", "LAYERBASE_URL", "CRON_SECRET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+            if key in data and not os.environ.get(key):
+                os.environ[key] = str(data[key])
+                globals()[key] = str(data[key])
+    except Exception as e:
+        emit(level="warn", msg="aws secrets load failed", error=repr(e))
+
+
 def ensure_schema():
     """Run schema.sql once per warm instance (idempotent)."""
     global _schema_ready
-    if _schema_ready:
+    if _schema_ready or SKIP_RUNTIME_DDL:
+        _schema_ready = True
         return
     with _schema_lock:
         if _schema_ready:
@@ -681,6 +709,71 @@ def auth_logout():
     return resp
 
 
+@app.post("/api/auth/forgot-password")
+def auth_forgot_password():
+    rate_limit("auth")
+    ensure_schema()
+    body = request.get_json(silent=True) or {}
+    email = (body.get("email") or "").strip().lower()
+    if not EMAIL_RE.match(email):
+        raise ApiError(400, "Please enter a valid email address.")
+    with db() as conn:
+        row = conn.execute("SELECT id::text FROM users WHERE email=%s", (email,)).fetchone()
+    if row:
+        token = secrets.token_urlsafe(24)
+        try:
+            cache().setex(f"pwdreset:{token}", 900, row[0])
+            emit(request_id=g.request_id, msg="password reset token issued", user_id=row[0])
+        except (redis.RedisError, ApiError) as e:
+            emit(request_id=g.request_id, level="warn", msg="pwdreset redis write failed", error=repr(e))
+    return jsonify({"ok": True}), 200
+
+
+@app.post("/api/auth/reset-password")
+def auth_reset_password():
+    rate_limit("auth")
+    ensure_schema()
+    body = request.get_json(silent=True) or {}
+    token = (body.get("token") or "").strip()
+    new_pw = body.get("password") or ""
+    if not token or not isinstance(new_pw, str) or len(new_pw) < 8 or len(new_pw) > 128:
+        raise ApiError(400, "Valid reset token and password (8-128 chars) are required.")
+    try:
+        uid = cache().get(f"pwdreset:{token}")
+    except (redis.RedisError, ApiError):
+        raise ApiError(503, "Password reset service unavailable.")
+    if not uid:
+        raise ApiError(400, "Reset token is invalid or expired.")
+    pw_hash = generate_password_hash(new_pw)
+    with db() as conn:
+        conn.execute("UPDATE users SET password_hash=%s WHERE id=%s", (pw_hash, uid))
+    try:
+        cache().delete(f"pwdreset:{token}")
+    except (redis.RedisError, ApiError):
+        pass
+    return jsonify({"ok": True}), 200
+
+
+@app.post("/api/auth/verify-email")
+def auth_verify_email():
+    rate_limit("auth")
+    body = request.get_json(silent=True) or {}
+    token = (body.get("token") or "").strip()
+    if not token:
+        raise ApiError(400, "Verification token is required.")
+    try:
+        uid = cache().get(f"verify:{token}")
+    except (redis.RedisError, ApiError):
+        raise ApiError(503, "Verification service unavailable.")
+    if not uid:
+        raise ApiError(400, "Verification token is invalid or expired.")
+    try:
+        cache().delete(f"verify:{token}")
+    except (redis.RedisError, ApiError):
+        pass
+    return jsonify({"ok": True, "verified": True}), 200
+
+
 @app.delete("/api/auth/account")
 @require_auth
 def auth_delete_account():
@@ -1015,6 +1108,40 @@ def list_files():
         return out
 
     return jsonify({"uploads": _fmt(up_rows, "file_id"), "merged": _fmt(mg_rows, "merged_id")})
+
+
+@app.post("/api/upload/presign")
+@require_auth
+def presign_upload():
+    rate_limit("upload", by_user=True)
+    body = request.get_json(silent=True) or {}
+    filename = clean_filename(body.get("filename") or "document.pdf")
+    size = body.get("size")
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1 or size > MAX_MERGE_TOTAL_BYTES:
+        raise ApiError(400, f"'size' must be between 1 and {MAX_MERGE_TOTAL_BYTES} bytes.")
+    file_id = str(uuid.uuid4())
+    s3_key = f"uploads/{g.user_id}/{file_id}.pdf"
+    try:
+        url = s3().generate_presigned_url(
+            "put_object",
+            Params={"Bucket": AWS_BUCKET, "Key": s3_key, "ContentType": "application/pdf"},
+            ExpiresIn=PRESIGNED_URL_TTL_SECONDS,
+        )
+    except Exception as e:
+        emit(request_id=g.request_id, level="error", msg="presign upload failed", error=repr(e))
+        raise ApiError(503, "Object storage unavailable.")
+    return (
+        jsonify(
+            {
+                "file_id": file_id,
+                "s3_key": s3_key,
+                "filename": filename,
+                "upload_url": url,
+                "expires_in": PRESIGNED_URL_TTL_SECONDS,
+            }
+        ),
+        200,
+    )
 
 
 @app.post("/api/upload")
