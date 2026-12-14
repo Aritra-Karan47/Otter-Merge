@@ -534,6 +534,25 @@
   <script>
     (() => {
       document.documentElement.dataset.ready = "1";
+      const card = document.querySelector(".otter-card") || document.body;
+      card.addEventListener("dragover", (e) => { e.preventDefault(); });
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (!file || !file.name.toLowerCase().endsWith(".pdf") || file.size > 4 * 1024 * 1024) {
+          window.location.href = "/app";
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            sessionStorage.setItem("otter_handoff_name", file.name);
+            sessionStorage.setItem("otter_handoff_data", String(reader.result || ""));
+          } catch {}
+          window.location.href = "/app?handoff=1";
+        };
+        reader.readAsDataURL(file);
+      });
     })();
   </script>
 </body>
