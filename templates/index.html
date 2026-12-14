@@ -129,6 +129,10 @@
     .prompt button:disabled { opacity: .45; cursor: not-allowed; }
     .empty { color: var(--muted); text-align: center; margin: 16px 0 0; font-size: .92rem; }
     .merge-panel { margin-top: 16px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 12px; }
+    .theme-switch { position: relative; display: inline-flex; align-items: center; width: 46px; height: 26px; padding: 3px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); cursor: pointer; transition: border-color .15s, background-color .15s; flex-shrink: 0; }
+    .theme-switch:hover { border-color: var(--accent); }
+    .theme-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); transition: transform .18s ease; display: flex; align-items: center; justify-content: center; color: var(--accent-ink); font-size: 11px; line-height: 1; }
+    :root[data-theme="light"] .theme-thumb { transform: translateX(20px); }
     .account-menu { position: relative; }
     .account-menu summary { list-style: none; cursor: pointer; }
     .account-menu summary::-webkit-details-marker { display: none; }
@@ -141,6 +145,9 @@
     .timeline-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; font-size: .88rem; }
     .shortcut-list { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-size: .88rem; align-items: center; }
     .shortcut-list kbd { padding: 3px 7px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: .8rem; }
+    .steps-hint { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: .8rem; color: var(--muted); flex-wrap: wrap; }
+    .step-pill { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); }
+    .step-pill.active { border-color: var(--accent); color: var(--accent); background: var(--tint); font-weight: 600; }
     .merge-opts { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: .85rem; color: var(--muted); }
     .merge-opt-check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; }
     .merge-opt-check input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
@@ -206,8 +213,8 @@
         </div>
       </div>
       <div class="auth-bar">
-        <button id="theme-toggle" type="button" class="btn-sm" title="Toggle light/dark theme" aria-label="Toggle theme">Theme</button>
-        <button id="shortcuts-btn" type="button" class="btn-sm" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+        <button id="theme-toggle" type="button" class="theme-switch" role="switch" aria-checked="false" title="Toggle light/dark theme" aria-label="Toggle theme"><span class="theme-thumb" aria-hidden="true">☾</span></button>
+        <button id="shortcuts-btn" type="button" class="btn-sm" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" style="display:inline-flex;align-items:center;justify-content:center;padding:6px 8px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M7 16h10"/></svg></button>
         <div id="auth-logged-out" class="auth-group">
           <button id="open-login" type="button" class="btn-sm">Sign in</button>
           <button id="open-register" type="button" class="btn-sm primary">Sign up</button>
@@ -220,7 +227,7 @@
               <button id="delete-account-btn" type="button" class="btn-sm danger">Delete account</button>
             </div>
           </details>
-          <button id="logout-btn" type="button" class="btn-sm">Log out</button>
+          <button id="logout-btn" type="button" class="btn-sm" title="Log out" aria-label="Log out" style="display:inline-flex;align-items:center;justify-content:center;padding:6px 8px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>
         </div>
       </div>
     </header>
@@ -244,6 +251,14 @@
         </div>
       </div>
     </section>
+
+    <div class="steps-hint" aria-label="Workflow steps">
+      <span id="step-upload" class="step-pill active">1. Upload PDFs</span>
+      <span aria-hidden="true">→</span>
+      <span id="step-arrange" class="step-pill">2. Arrange &amp; customize</span>
+      <span aria-hidden="true">→</span>
+      <span id="step-download" class="step-pill">3. Merge &amp; download</span>
+    </div>
 
     <label class="drop" id="drop" for="picker">
       <input id="picker" type="file" accept="application/pdf,.pdf" multiple>
@@ -271,9 +286,9 @@
           <input id="output-name" type="text" placeholder="merged.pdf" autocomplete="off" spellcheck="false" maxlength="80">
         </div>
         <div class="actions">
-          <button id="timeline-btn" type="button" class="ghost" disabled>Timeline</button>
-          <button id="merge" type="button" disabled>Merge PDFs</button>
-          <button id="clear" type="button" class="ghost" disabled>Clear all</button>
+          <button id="timeline-btn" type="button" class="ghost" disabled title="Interleave pages across multiple PDFs">Timeline</button>
+          <button id="merge" type="button" disabled title="Combine selected PDFs into one file">Merge PDFs</button>
+          <button id="clear" type="button" class="ghost" disabled title="Remove all staged PDFs">Clear all</button>
         </div>
       </div>
       <div class="merge-opts">
@@ -424,16 +439,27 @@
       }
 
       const savedTheme = localStorage.getItem("otter_theme") || "dark";
-      if (savedTheme === "light") document.documentElement.setAttribute("data-theme", "light");
+      const syncThemeBtn = (isLight) => {
+        const btn = $("theme-toggle");
+        btn.setAttribute("aria-checked", isLight ? "true" : "false");
+        const thumb = btn.querySelector(".theme-thumb");
+        if (thumb) thumb.textContent = isLight ? "☀" : "☾";
+      };
+      if (savedTheme === "light") {
+        document.documentElement.setAttribute("data-theme", "light");
+        syncThemeBtn(true);
+      }
       $("theme-toggle").addEventListener("click", () => {
         const isLight = document.documentElement.getAttribute("data-theme") === "light";
         if (isLight) {
           document.documentElement.removeAttribute("data-theme");
           localStorage.setItem("otter_theme", "dark");
+          syncThemeBtn(false);
           showToast("Dark theme enabled");
         } else {
           document.documentElement.setAttribute("data-theme", "light");
           localStorage.setItem("otter_theme", "light");
+          syncThemeBtn(true);
           showToast("Light theme enabled");
         }
       });
@@ -1297,6 +1323,13 @@
         outputNameInput.disabled = merging;
         mergeBtn.disabled = merging || uploading || overSizeLimit || readyPages < 1 || (ready < 2 && !(ready === 1 && hasCustomPages));
         timelineBtn.disabled = merging || ready === 0;
+        const sUp = $("step-upload"), sArr = $("step-arrange"), sDl = $("step-download");
+        if (sUp && sArr && sDl) {
+          const hasResult = !resultActions.hidden;
+          sUp.classList.toggle("active", ready === 0 && !hasResult);
+          sArr.classList.toggle("active", ready > 0 && !hasResult);
+          sDl.classList.toggle("active", hasResult);
+        }
         clearBtn.disabled = merging || items.length === 0;
         syncTimer();
       }
