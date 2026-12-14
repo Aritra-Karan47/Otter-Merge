@@ -129,6 +129,10 @@
     .prompt button:disabled { opacity: .45; cursor: not-allowed; }
     .empty { color: var(--muted); text-align: center; margin: 16px 0 0; font-size: .92rem; }
     .merge-panel { margin-top: 16px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 12px; }
+    .theme-switch { position: relative; display: inline-flex; align-items: center; width: 46px; height: 26px; padding: 3px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); cursor: pointer; transition: border-color .15s, background-color .15s; flex-shrink: 0; }
+    .theme-switch:hover { border-color: var(--accent); }
+    .theme-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); transition: transform .18s ease; display: flex; align-items: center; justify-content: center; color: var(--accent-ink); font-size: 11px; line-height: 1; }
+    :root[data-theme="light"] .theme-thumb { transform: translateX(20px); }
     .account-menu { position: relative; }
     .account-menu summary { list-style: none; cursor: pointer; }
     .account-menu summary::-webkit-details-marker { display: none; }
@@ -206,7 +210,7 @@
         </div>
       </div>
       <div class="auth-bar">
-        <button id="theme-toggle" type="button" class="btn-sm" title="Toggle light/dark theme" aria-label="Toggle theme">Theme</button>
+        <button id="theme-toggle" type="button" class="theme-switch" role="switch" aria-checked="false" title="Toggle light/dark theme" aria-label="Toggle theme"><span class="theme-thumb" aria-hidden="true">☾</span></button>
         <button id="shortcuts-btn" type="button" class="btn-sm" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
         <div id="auth-logged-out" class="auth-group">
           <button id="open-login" type="button" class="btn-sm">Sign in</button>
@@ -424,16 +428,27 @@
       }
 
       const savedTheme = localStorage.getItem("otter_theme") || "dark";
-      if (savedTheme === "light") document.documentElement.setAttribute("data-theme", "light");
+      const syncThemeBtn = (isLight) => {
+        const btn = $("theme-toggle");
+        btn.setAttribute("aria-checked", isLight ? "true" : "false");
+        const thumb = btn.querySelector(".theme-thumb");
+        if (thumb) thumb.textContent = isLight ? "☀" : "☾";
+      };
+      if (savedTheme === "light") {
+        document.documentElement.setAttribute("data-theme", "light");
+        syncThemeBtn(true);
+      }
       $("theme-toggle").addEventListener("click", () => {
         const isLight = document.documentElement.getAttribute("data-theme") === "light";
         if (isLight) {
           document.documentElement.removeAttribute("data-theme");
           localStorage.setItem("otter_theme", "dark");
+          syncThemeBtn(false);
           showToast("Dark theme enabled");
         } else {
           document.documentElement.setAttribute("data-theme", "light");
           localStorage.setItem("otter_theme", "light");
+          syncThemeBtn(true);
           showToast("Light theme enabled");
         }
       });
