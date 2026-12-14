@@ -608,7 +608,18 @@ def test_smoke_routes(env):
     assert home.status_code == 200
     html = home.get_data(as_text=True)
     assert "otter-merge" in html
+    assert "Try for Free" in html
     assert "<style>" in html and "<script>" in html
+
+    room_redir = client.get("/?room=team8899", follow_redirects=False)
+    assert room_redir.status_code == 302
+    assert room_redir.headers["Location"].endswith("/app?room=TEAM8899")
+
+    app_page = client.get("/app")
+    assert app_page.status_code == 200
+    app_html = app_page.get_data(as_text=True)
+    assert "otter-merge" in app_html
+    assert "<style>" in app_html and "<script>" in app_html
 
     health = client.get("/healthz")
     assert health.status_code == 200

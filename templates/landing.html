@@ -1,0 +1,974 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>otter-merge — Stateless PDF Merger</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo/logo.png') }}">
+  <style>
+    :root {
+      --bg: #f4faf6;
+      --surface: #ffffff;
+      --surface-soft: #eef7f1;
+      --ink: #0a0d0b;
+      --muted: #46534b;
+      --green: #23e87a;
+      --green-hover: #19d46b;
+      --green-deep: #13a854;
+      --green-soft: #dffce9;
+      --line: #d4e6da;
+      --shadow: 0 22px 54px rgba(10, 13, 11, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Top Navigation */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      padding: 24px 0 18px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 900;
+      font-size: 1.22rem;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--ink);
+    }
+
+    .brand img {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      object-fit: cover;
+      border: 2px solid var(--ink);
+      box-shadow: 0 4px 12px rgba(10, 13, 11, 0.14);
+    }
+
+    .brand .brand-accent { color: var(--green-deep); }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 32px;
+      font-size: 0.94rem;
+      font-weight: 500;
+      color: var(--muted);
+    }
+
+    .nav-links a:hover { color: var(--ink); }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .nav-signin {
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      background: var(--surface);
+      transition: border-color 0.15s, background-color 0.15s;
+    }
+
+    .nav-signin:hover {
+      border-color: var(--ink);
+      background: var(--green-soft);
+    }
+
+    .btn-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 24px;
+      border-radius: 999px;
+      font-size: 0.94rem;
+      font-weight: 700;
+      border: 0;
+      cursor: pointer;
+      transition: transform 0.14s, background-color 0.15s, box-shadow 0.15s;
+    }
+
+    .btn-pill:hover { transform: translateY(-1px); }
+
+    .btn-green {
+      background: var(--green);
+      color: var(--ink);
+      box-shadow: 0 8px 20px rgba(35, 232, 122, 0.28);
+    }
+
+    .btn-green:hover { background: var(--green-hover); }
+
+    .btn-dark {
+      background: var(--ink);
+      color: #ffffff;
+      box-shadow: 0 10px 24px rgba(10, 13, 11, 0.16);
+    }
+
+    .btn-dark:hover { background: #1d241f; }
+
+    .btn-outline-light {
+      background: transparent;
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.34);
+    }
+
+    .btn-outline-light:hover {
+      border-color: var(--green);
+      color: var(--green);
+    }
+
+    /* Editorial Hero Headline */
+    .hero {
+      padding: 16px 0 64px;
+    }
+
+    .hero-title {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: clamp(10px, 2vw, 26px);
+      margin: 8px 0 36px;
+      text-align: center;
+      line-height: 0.94;
+      letter-spacing: -0.04em;
+      font-weight: 900;
+      font-size: clamp(2.4rem, 7.2vw, 5.7rem);
+      text-transform: uppercase;
+      color: var(--ink);
+      user-select: none;
+    }
+
+    .hero-script-word {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: clamp(92px, 14vw, 185px);
+      margin: 0 -10px;
+      transform: rotate(-6deg);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    .hero-script-word svg {
+      width: 100%;
+      height: auto;
+      overflow: visible;
+      filter: drop-shadow(0 6px 14px rgba(19, 168, 84, 0.16));
+    }
+
+    /* 3-Column Editorial Hero Grid */
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1fr minmax(300px, 430px) 1fr;
+      gap: 32px;
+      align-items: center;
+    }
+
+    /* Left Column */
+    .hero-left {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 18px;
+    }
+
+    .hero-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green-deep);
+      font-size: 0.76rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .hero-desc {
+      margin: 0;
+      max-width: 300px;
+      font-size: 1.04rem;
+      line-height: 1.58;
+      color: var(--muted);
+    }
+
+    .hero-cta-group {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 12px;
+      margin-top: 4px;
+    }
+
+    .signin-inline {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--ink);
+      border-bottom: 2px solid var(--green);
+      padding-bottom: 2px;
+      transition: color 0.15s;
+    }
+
+    .signin-inline:hover { color: var(--green-deep); }
+
+    /* Center Focal Otter Card */
+    .hero-center {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .otter-card {
+      position: relative;
+      width: 100%;
+      background: var(--green);
+      border: 3px solid var(--ink);
+      border-radius: 36px;
+      padding: 18px 18px 16px;
+      box-shadow: 0 26px 60px rgba(19, 168, 84, 0.28);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      overflow: hidden;
+    }
+
+    .otter-portrait {
+      width: min(355px, 96%);
+      aspect-ratio: 1 / 1;
+      object-fit: cover;
+      display: block;
+      margin: -6px auto -22px;
+      position: relative;
+      z-index: 1;
+    }
+
+    .pill-tray {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      background: #f8fcf9;
+      border-radius: 24px;
+      padding: 14px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      box-shadow: 0 10px 24px rgba(10, 13, 11, 0.12);
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      border: 1px solid var(--ink);
+      color: var(--ink);
+      background: #ffffff;
+    }
+
+    .chip.active {
+      background: var(--green);
+      border-color: var(--green);
+      color: var(--ink);
+    }
+
+    .chip-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: 1px solid var(--ink);
+      background: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* Right Column */
+    .hero-right {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 22px;
+      justify-self: end;
+    }
+
+    .quote-card {
+      width: 240px;
+      background: var(--ink);
+      color: #ffffff;
+      border-radius: 28px;
+      padding: 24px 20px;
+      text-align: center;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .quote-badge {
+      width: 92px;
+      height: 92px;
+      border-radius: 50%;
+      background: #141c17;
+      border: 2px solid var(--green);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: inset 0 0 22px rgba(35, 232, 122, 0.18);
+    }
+
+    .quote-text {
+      margin: 0;
+      font-size: 0.8rem;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      line-height: 1.5;
+      text-transform: uppercase;
+      color: #f4faf6;
+    }
+
+    .quote-sig {
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--green);
+      border-bottom: 1px solid rgba(35, 232, 122, 0.45);
+      padding-bottom: 3px;
+    }
+
+    .award-block {
+      text-align: center;
+    }
+
+    .award-script {
+      width: 146px;
+      height: auto;
+      display: block;
+      margin: 0 auto 2px;
+    }
+
+    .award-sub {
+      margin: 0;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+
+    /* Features & Product Sections */
+    .section {
+      padding: 64px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 34px;
+    }
+
+    .section-kicker {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green-deep);
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: clamp(1.7rem, 3.2vw, 2.5rem);
+      line-height: 1.12;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+    }
+
+    .section-copy {
+      margin: 0;
+      max-width: 470px;
+      color: var(--muted);
+      font-size: 0.98rem;
+    }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .feature-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      padding: 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .feature-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--green-deep);
+      box-shadow: 0 14px 30px rgba(10, 13, 11, 0.06);
+    }
+
+    .feature-ico {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: var(--ink);
+      color: var(--green);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .feature-card h3 {
+      margin: 2px 0 0;
+      font-size: 1.05rem;
+      line-height: 1.3;
+      color: var(--ink);
+    }
+
+    .feature-card p {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    /* Workflow Steps */
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .step-card {
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      padding: 24px 22px;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: var(--green);
+      color: var(--ink);
+      font-size: 0.78rem;
+      font-weight: 800;
+      margin-bottom: 12px;
+    }
+
+    .step-card h3 {
+      margin: 0 0 8px;
+      font-size: 1.06rem;
+    }
+
+    .step-card p {
+      margin: 0;
+      font-size: 0.92rem;
+      color: var(--muted);
+    }
+
+    /* Security / Limits Strip */
+    .limits-bar {
+      margin-top: 28px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .limit-item {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 16px 18px;
+    }
+
+    .limit-val {
+      display: block;
+      font-size: 1.25rem;
+      font-weight: 800;
+      color: var(--ink);
+    }
+
+    .limit-lbl {
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+
+    /* GitHub Open Source Section */
+    .github-card {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      background: var(--surface);
+      border: 2px solid var(--ink);
+      border-radius: 28px;
+      padding: 32px 32px;
+      box-shadow: 0 18px 42px rgba(10, 13, 11, 0.06);
+      transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .github-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--green-deep);
+      box-shadow: 0 22px 48px rgba(19, 168, 84, 0.14);
+    }
+
+    .github-meta {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      max-width: 620px;
+    }
+
+    .github-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 16px;
+      background: var(--ink);
+      color: var(--green);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .github-meta h3 {
+      margin: 0 0 6px;
+      font-size: 1.25rem;
+      color: var(--ink);
+    }
+
+    .github-meta p {
+      margin: 0;
+      font-size: 0.94rem;
+      color: var(--muted);
+    }
+
+    /* Bottom CTA */
+    .cta-banner {
+      margin: 24px 0 64px;
+      background: var(--ink);
+      color: #ffffff;
+      border-radius: 32px;
+      padding: 44px 36px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      box-shadow: var(--shadow);
+    }
+
+    .cta-banner h2 {
+      margin: 0 0 8px;
+      font-size: clamp(1.6rem, 3vw, 2.25rem);
+      letter-spacing: -0.03em;
+    }
+
+    .cta-banner p {
+      margin: 0;
+      max-width: 520px;
+      color: rgba(244, 250, 246, 0.78);
+    }
+
+    .cta-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .footer {
+      border-top: 1px solid var(--line);
+      padding: 24px 0 40px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    .footer a { font-weight: 600; color: var(--ink); }
+    .footer a:hover { color: var(--green-deep); }
+
+    a:focus-visible, button:focus-visible {
+      outline: 3px solid var(--green-deep);
+      outline-offset: 2px;
+    }
+
+    @media (max-width: 960px) {
+      .hero-grid {
+        grid-template-columns: 1fr;
+        justify-items: center;
+        text-align: center;
+      }
+      .hero-left {
+        align-items: center;
+        order: 2;
+      }
+      .hero-center {
+        order: 1;
+        width: 100%;
+        max-width: 420px;
+      }
+      .hero-right {
+        order: 3;
+        justify-self: center;
+      }
+      .hero-desc { max-width: 420px; }
+      .hero-cta-group { align-items: center; }
+      .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .limits-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 640px) {
+      .nav-links { display: none; }
+      .topbar { padding: 18px 0 10px; }
+      .hero-title {
+        flex-wrap: wrap;
+        gap: 6px 12px;
+        margin-bottom: 24px;
+      }
+      .feature-grid, .steps-grid, .limits-bar { grid-template-columns: 1fr; }
+      .cta-banner { padding: 30px 22px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <img src="{{ url_for('static', filename='logo/logo-rounded.png') }}" alt="otter-merge logo">
+        <span>otter-<span class="brand-accent">merge</span></span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#workflow">How It Works</a>
+        <a href="#security">Security</a>
+        <a href="#github">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <a id="nav-signin" class="nav-signin" href="/app?auth=login">Sign in</a>
+        <a id="nav-try" class="btn-pill btn-green" href="/app?auth=register">Try for Free</a>
+      </div>
+    </header>
+
+    <section class="hero">
+      <h1 class="hero-title" aria-label="Stateless PDF Merger">
+        <span>STATELESS</span>
+        <span class="hero-script-word" aria-hidden="true">
+          <svg viewBox="0 0 210 110" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M24 88 C32 48, 42 18, 50 18 C78 18, 86 42, 54 54 C38 60, 28 56, 28 56"
+                  stroke="#13a854" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M114 14 L98 84 C95 96, 82 94, 80 82 C78 68, 92 56, 108 62"
+                  stroke="#13a854" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M168 18 C154 14, 142 26, 136 52 L126 96 M116 58 L150 54"
+                  stroke="#13a854" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M158 64 C168 58, 184 56, 194 64"
+                  stroke="#23e87a" stroke-width="5" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span>MERGER</span>
+      </h1>
+
+      <div class="hero-grid">
+        <div class="hero-left">
+          <span class="hero-kicker">Private &amp; Stateless</span>
+          <p class="hero-desc">
+            A fast, stateless PDF workspace engineered for clarity, page-level precision, and team collaboration—with zero local disk writes.
+          </p>
+          <div class="hero-cta-group">
+            <a id="hero-try" class="btn-pill btn-dark" href="/app?auth=register">Try for Free</a>
+            <a id="hero-signin" class="signin-inline" href="/app?auth=login">Sign in to Otter →</a>
+          </div>
+        </div>
+
+        <div class="hero-center">
+          <div class="otter-card">
+            <img class="otter-portrait" src="{{ url_for('static', filename='logo/logo.png') }}" alt="Otter mascot logo">
+            <div class="pill-tray" aria-label="Core capabilities">
+              <span class="chip-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <polyline points="14 2 14 8 20 8"/>
+                </svg>
+              </span>
+              <span class="chip active">Page Preview</span>
+              <span class="chip">Drag Reorder</span>
+              <span class="chip-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                  <circle cx="9" cy="7" r="4"/>
+                  <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+              </span>
+              <span class="chip">Shared Rooms</span>
+              <span class="chip">Zero Disk Writes</span>
+              <span class="chip">24h Expiry</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-right">
+          <div class="quote-card">
+            <div class="quote-badge" aria-hidden="true">
+              <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#23e87a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="7" y="2" width="12" height="16" rx="2"/>
+                <path d="M5 6H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/>
+                <path d="M11 8h4M11 12h4"/>
+              </svg>
+            </div>
+            <p class="quote-text">"In-memory merges and instant presigned downloads."</p>
+            <span class="quote-sig">Stateless by Design</span>
+          </div>
+
+          <div class="award-block">
+            <svg class="award-script" viewBox="0 0 180 54" fill="none" aria-hidden="true">
+              <path d="M16 40 C26 14, 34 8, 40 34 C46 18, 54 14, 62 34 C68 20, 74 18, 82 32"
+                    stroke="#13a854" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M92 34 C100 18, 114 18, 116 32 C122 20, 134 20, 138 32 C146 22, 156 20, 166 28"
+                    stroke="#13a854" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <p class="award-sub">Up to 10 PDFs · 1,000 Pages<br>Private &amp; Team Workspaces</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="section-head">
+        <div>
+          <span class="section-kicker">Features</span>
+          <h2 class="section-title">Everything you need to combine PDFs cleanly.</h2>
+        </div>
+        <p class="section-copy">
+          Built around a sharp, distraction-free workflow: stage files concurrently, cherry-pick exact pages, collaborate in shared rooms, and download securely.
+        </p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card">
+          <div class="feature-ico" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="9" rx="1"/>
+              <rect x="14" y="3" width="7" height="9" rx="1"/>
+              <rect x="3" y="15" width="7" height="6" rx="1"/>
+              <rect x="14" y="15" width="7" height="6" rx="1"/>
+            </svg>
+          </div>
+          <h3>Visual Page Picker</h3>
+          <p>Lazy-loaded thumbnails let you toggle individual pages, reverse order, or apply custom ranges like <code>1-3, 5</code>.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-ico" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="5 9 2 12 5 15"/>
+              <polyline points="9 5 12 2 15 5"/>
+              <polyline points="15 19 12 22 9 19"/>
+              <polyline points="19 9 22 12 19 15"/>
+              <line x1="2" y1="12" x2="22" y2="12"/>
+              <line x1="12" y1="2" x2="12" y2="22"/>
+            </svg>
+          </div>
+          <h3>Drag &amp; Drop Ordering</h3>
+          <p>Reorder PDFs or individual pages smoothly, set a custom output filename, and preview the merged PDF before downloading.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-ico" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+              <circle cx="9" cy="7" r="4"/>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+            </svg>
+          </div>
+          <h3>Shared Merge Rooms</h3>
+          <p>Spin up an 8-character invite room so teammates can upload PDFs together, arrange the shared queue, and grab one merged file.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-ico" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <polyline points="9 12 11 14 15 10"/>
+            </svg>
+          </div>
+          <h3>Stateless &amp; Auto-Expiring</h3>
+          <p>All merging happens in memory—zero local disk writes—with Redis merge caching, presigned S3 links, and 24-hour auto-cleanup.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="workflow" class="section">
+      <div class="section-head">
+        <div>
+          <span class="section-kicker">How It Works</span>
+          <h2 class="section-title">From upload to merged PDF in seconds.</h2>
+        </div>
+      </div>
+
+      <div class="steps-grid">
+        <div class="step-card">
+          <span class="step-num">01</span>
+          <h3>Sign Up or Sign In</h3>
+          <p>Create your free account in seconds to unlock your isolated private workspace and collaborative merge rooms.</p>
+        </div>
+        <div class="step-card">
+          <span class="step-num">02</span>
+          <h3>Stage &amp; Customize Pages</h3>
+          <p>Drop up to 10 PDFs at once with concurrent uploads, live progress bars, thumbnail previews, and page-range controls.</p>
+        </div>
+        <div class="step-card">
+          <span class="step-num">03</span>
+          <h3>Merge &amp; Download</h3>
+          <p>Combine pages in memory and download directly via a short-lived presigned URL, or share the latest result inside your room.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="security" class="section">
+      <div class="section-head">
+        <div>
+          <span class="section-kicker">Vision &amp; Guardrails</span>
+          <h2 class="section-title">Fast, predictable, and clean by default.</h2>
+        </div>
+        <p class="section-copy">
+          Our vision is simple: PDF tools should respect your privacy, handle large multi-document merges effortlessly, and never leave stale files behind.
+        </p>
+      </div>
+
+      <div class="limits-bar">
+        <div class="limit-item">
+          <span class="limit-val">4 MB / 500p</span>
+          <span class="limit-lbl">Max per uploaded PDF</span>
+        </div>
+        <div class="limit-item">
+          <span class="limit-val">10 files · 25 MB</span>
+          <span class="limit-lbl">Up to 1,000 pages per merge</span>
+        </div>
+        <div class="limit-item">
+          <span class="limit-val">24 hours</span>
+          <span class="limit-lbl">Auto-purged from Postgres &amp; S3</span>
+        </div>
+        <div class="limit-item">
+          <span class="limit-val">15 minutes</span>
+          <span class="limit-lbl">Short-lived download tokens</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="github" class="section">
+      <a class="github-card" href="https://github.com/Aritra-Karan47/Otter-Merge" target="_blank" rel="noopener noreferrer">
+        <div class="github-meta">
+          <span class="github-icon" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.91c.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+            </svg>
+          </span>
+          <div>
+            <h3>Open Source on GitHub</h3>
+            <p>Inspect the Flask backend, Playwright test suite, and deployment config—or self-host your own Otter-Merge instance.</p>
+          </div>
+        </div>
+        <span class="btn-pill btn-dark">View on GitHub →</span>
+      </a>
+    </section>
+
+    <section class="cta-banner" aria-label="Get started">
+      <div>
+        <h2>Ready to merge PDFs the Otter way?</h2>
+        <p>Start for free with an isolated workspace, or sign in to resume your staged files and shared rooms.</p>
+      </div>
+      <div class="cta-buttons">
+        <a id="footer-try" class="btn-pill btn-green" href="/app?auth=register">Try for Free</a>
+        <a id="footer-signin" class="btn-pill btn-outline-light" href="/app?auth=login">Sign in to Otter</a>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span><strong>otter-merge</strong> — Stateless PDF Merger</span>
+      <span><a href="https://github.com/Aritra-Karan47/Otter-Merge" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="/app?auth=login">Sign in</a> · <a href="/app?auth=register">Try for Free</a></span>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      document.querySelectorAll('a[href^="#"]').forEach((link) => {
+        link.addEventListener("click", (e) => {
+          const target = document.querySelector(link.getAttribute("href"));
+          if (target) {
+            e.preventDefault();
+            target.scrollIntoView({ behavior: "smooth" });
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

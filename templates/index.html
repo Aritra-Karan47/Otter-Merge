@@ -354,7 +354,9 @@
       let currentUser = null, authMode = "login", authBusy = false;
       let activeRoom = null, pendingRoomAction = null, roomPollTimer = null;
       let lastRoomUploadSig = "", lastSyncedMergedId = null;
-      const urlRoomParam = (new URLSearchParams(window.location.search).get("room") || "").trim().toUpperCase();
+      const urlParams = new URLSearchParams(window.location.search);
+      const urlRoomParam = (urlParams.get("room") || "").trim().toUpperCase();
+      const urlAuthParam = (urlParams.get("auth") || "").trim().toLowerCase();
       if (/^[A-Za-z0-9]{6,16}$/.test(urlRoomParam)) {
         pendingRoomAction = { type: "join", code: urlRoomParam };
       }
@@ -781,6 +783,8 @@
             renderAuth();
             if (pendingRoomAction && pendingRoomAction.type === "join") {
               openAuthModal("login", `Sign in to join shared room ${pendingRoomAction.code}.`);
+            } else if (urlAuthParam === "login" || urlAuthParam === "register") {
+              openAuthModal(urlAuthParam);
             }
             return;
           }
@@ -822,7 +826,7 @@
       });
       copyRoomLinkBtn.addEventListener("click", async () => {
         if (!activeRoom) return;
-        const shareUrl = `${window.location.origin}/?room=${encodeURIComponent(activeRoom.code)}`;
+        const shareUrl = `${window.location.origin}/app?room=${encodeURIComponent(activeRoom.code)}`;
         try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
             await navigator.clipboard.writeText(shareUrl);

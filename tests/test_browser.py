@@ -55,7 +55,7 @@ def test_upload_queue_does_not_stall_on_sequential_add(live_url):
                 )
 
             await page.route("**/api/upload", handle_upload)
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
 
             # First two files upload concurrently (UPLOAD_CONCURRENCY = 2); third waits
             await page.set_input_files(
@@ -129,7 +129,7 @@ def test_reorder_abort_and_merge_flow(live_url):
                 lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
             )
             await page.route("**/api/merge", handle_merge)
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
 
             # Add slow file1 + queued file2, remove file1 while uploading, add file3
             await page.set_input_files("#picker", [make_file_payload("one.pdf"), make_file_payload("two.pdf")])
@@ -204,7 +204,7 @@ def test_ttl_expiry_and_reupload_recovery(live_url):
                 lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
             )
             await page.route("**/api/merge", handle_merge)
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
 
             await page.set_input_files("#picker", [make_file_payload("a.pdf"), make_file_payload("b.pdf")])
             await page.locator(".item.done").nth(1).wait_for(timeout=5000)
@@ -283,7 +283,7 @@ def test_retry_drag_reorder_dropzone_and_25mb_summary(live_url):
                 lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
             )
             await page.route("**/api/merge", handle_merge)
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
 
             # Issue #7: child elements of #drop have pointer-events: none
             pe = await page.locator("#drop strong").evaluate("el => getComputedStyle(el).pointerEvents")
@@ -386,7 +386,7 @@ def test_issue70_preview_select_reorder_and_merge(live_url):
                 lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
             )
             await page.route("**/api/merge", handle_merge)
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
 
             await page.set_input_files("#picker", [make_file_payload("alpha.pdf"), make_file_payload("beta.pdf")])
             await page.locator(".item.done").nth(1).wait_for(timeout=5000)
@@ -489,7 +489,7 @@ def test_frontend_enhancements_tooltips_spinner_dups_shortcuts_and_404(live_url)
                 lambda r: r.fulfill(status=200, content_type="application/json", body='{"deleted": true}'),
             )
             await page.route("**/api/merge", handle_merge)
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
 
             # #23 idle beforeunload does not cancel
             assert await page.evaluate("window.dispatchEvent(new Event('beforeunload', {cancelable: true}))") is True
@@ -662,7 +662,7 @@ def test_auth_ui_workspace_hydration_and_remote_delete(live_url):
             await page.route("**/api/upload/*", handle_delete)
 
             # Hydrates active workspace files on load (#67)
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
             await page.locator("#auth-logged-in").wait_for(state="visible", timeout=3000)
             assert "otter@example.com" in await page.locator("#user-email").inner_text()
             await page.locator(".item.done", has_text="saved.pdf").wait_for(timeout=3000)
@@ -806,7 +806,7 @@ def test_shared_room_create_join_reorder_and_shared_download(live_url):
             await page.route("**/api/rooms/TEAM8899", handle_room_get)
             await page.route("**/api/merge", handle_merge)
 
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
             await page.locator("#join-room-code").fill("team8899")
             await page.locator("#join-room-btn").click()
 
@@ -948,7 +948,7 @@ def test_auth_signup_login_concurrent_uploads_and_logout(live_url):
             await page.route("**/api/auth/logout", handle_logout)
             await page.route("**/api/upload", handle_upload)
 
-            await page.goto(live_url)
+            await page.goto(f"{live_url}/app")
             await page.locator("#auth-logged-out").wait_for(state="visible", timeout=3000)
 
             # 1. Sign up: duplicate email shows 409 error, new email signs up and closes modal
@@ -1050,7 +1050,7 @@ def test_multi_user_browser_isolation_with_real_cookies(live_url, monkeypatch):
             page_b = await ctx_b.new_page()
 
             # User A signs up, uploads 2 PDFs concurrently, and merges
-            await page_a.goto(live_url)
+            await page_a.goto(f"{live_url}/app")
             await page_a.locator("#open-register").click()
             await page_a.locator("#auth-email").fill("alice-iso@example.com")
             await page_a.locator("#auth-password").fill("password123")
@@ -1068,7 +1068,7 @@ def test_multi_user_browser_isolation_with_real_cookies(live_url, monkeypatch):
             assert len(alice_file_ids) == 2
 
             # User B in a separate browser context signs up and sees an empty isolated workspace
-            await page_b.goto(live_url)
+            await page_b.goto(f"{live_url}/app")
             await page_b.locator("#open-register").click()
             await page_b.locator("#auth-email").fill("bob-iso@example.com")
             await page_b.locator("#auth-password").fill("password123")
@@ -1108,6 +1108,49 @@ def test_multi_user_browser_isolation_with_real_cookies(live_url, monkeypatch):
             await page_b.locator("#logout-btn").click()
             await page_b.locator("#auth-logged-out").wait_for(state="visible", timeout=5000)
             assert await page_b.locator("#list .item").count() == 0
+
+            await browser.close()
+
+    asyncio.run(_run())
+
+
+@pytest.mark.browser
+def test_landing_page_and_auth_redirect(live_url):
+    from playwright.async_api import async_playwright
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch()
+            page = await browser.new_page()
+
+            await page.route(
+                "**/api/auth/me",
+                lambda r: r.fulfill(status=401, content_type="application/json", body='{"error":"Auth required."}'),
+            )
+
+            await page.goto(live_url)
+            assert "STATELESS" in await page.locator("h1.hero-title").inner_text()
+            assert await page.locator("#features .feature-card").count() == 4
+            assert await page.locator(".otter-portrait").is_visible()
+            assert (
+                await page.locator("#github a.github-card").get_attribute("href")
+                == "https://github.com/Aritra-Karan47/Otter-Merge"
+            )
+            assert await page.locator("text=POWERED BY").count() == 0
+            assert await page.locator("text=Open Workspace").count() == 0
+
+            # Clicking "Try for Free" redirects to /app?auth=register and opens Create account modal
+            await page.locator("#hero-try").click()
+            await page.wait_for_url("**/app?auth=register")
+            await page.locator("#auth-modal").wait_for(state="visible", timeout=3000)
+            assert await page.locator("#auth-modal-title").inner_text() == "Create account"
+
+            # Going back to / and clicking "Sign in to Otter" opens Sign in modal on /app
+            await page.goto(live_url)
+            await page.locator("#hero-signin").click()
+            await page.wait_for_url("**/app?auth=login")
+            await page.locator("#auth-modal").wait_for(state="visible", timeout=3000)
+            assert await page.locator("#auth-modal-title").inner_text() == "Sign in"
 
             await browser.close()
 
