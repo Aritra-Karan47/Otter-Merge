@@ -123,6 +123,17 @@
     .prompt button:disabled { opacity: .45; cursor: not-allowed; }
     .empty { color: var(--muted); text-align: center; margin: 16px 0 0; font-size: .92rem; }
     .merge-panel { margin-top: 16px; padding: 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; gap: 12px; }
+    .merge-opts { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: .85rem; color: var(--muted); }
+    .merge-opt-check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; }
+    .merge-opt-check input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+    .merge-opts input[type="password"] { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; font-size: .85rem; min-width: 180px; }
+    .merge-opts input[type="password"]:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .annotate-wrap { position: relative; display: flex; justify-content: center; align-items: center; flex: 1; min-height: 0; overflow: auto; background: #070808; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+    .annotate-stage { position: relative; display: inline-block; max-width: 100%; }
+    .annotate-stage img { display: block; max-width: 100%; max-height: 60vh; user-select: none; pointer-events: none; }
+    .annotate-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+    .btn-sm.danger { border-color: rgba(255, 123, 114, 0.55); color: var(--bad); }
+    .btn-sm.danger:hover { border-color: var(--bad); background: rgba(255, 123, 114, 0.12); }
     .merge-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     .output-row { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 220px; }
     .output-row label { font-size: .86rem; color: var(--muted); white-space: nowrap; }
@@ -183,6 +194,8 @@
         </div>
         <div id="auth-logged-in" class="auth-group" hidden>
           <span id="user-email" class="user-pill"></span>
+          <button id="purge-files-btn" type="button" class="btn-sm">Purge files</button>
+          <button id="delete-account-btn" type="button" class="btn-sm danger">Delete account</button>
           <button id="logout-btn" type="button" class="btn-sm">Log out</button>
         </div>
       </div>
@@ -238,6 +251,10 @@
           <button id="clear" type="button" class="ghost" disabled>Clear all</button>
         </div>
       </div>
+      <div class="merge-opts">
+        <label class="merge-opt-check"><input id="compress-pdf" type="checkbox"> Compress PDF (lossless)</label>
+        <input id="pdf-password" type="password" placeholder="Optional PDF password" autocomplete="new-password" maxlength="128" aria-label="Optional PDF password">
+      </div>
     </section>
 
     <p id="status" class="status" role="status"><span id="status-text"></span><span id="countdown" aria-live="off"></span></p>
@@ -272,6 +289,30 @@
         </label>
         <button id="auth-submit" type="submit" class="btn-sm primary">Sign in</button>
       </form>
+    </div>
+  </div>
+
+  <div id="annotate-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="annotate-title" hidden>
+    <div class="modal-card modal-card-wide">
+      <div class="modal-head">
+        <div>
+          <h2 id="annotate-title">Annotate page</h2>
+          <p id="annotate-subtitle" class="modal-sub"></p>
+        </div>
+        <div class="modal-head-actions">
+          <button id="ann-tool-draw" type="button" class="btn-sm primary">Draw</button>
+          <button id="ann-tool-highlight" type="button" class="btn-sm">Highlight</button>
+          <button id="ann-tool-text" type="button" class="btn-sm">Text note</button>
+          <button id="ann-clear" type="button" class="btn-sm danger">Clear</button>
+          <button id="ann-close" type="button" class="btn-sm primary">Done</button>
+        </div>
+      </div>
+      <div class="annotate-wrap">
+        <div class="annotate-stage">
+          <img id="annotate-img" alt="Page to annotate">
+          <canvas id="annotate-canvas"></canvas>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -321,6 +362,12 @@
             authLoggedOut = $("auth-logged-out"), authLoggedIn = $("auth-logged-in"),
             openLoginBtn = $("open-login"), openRegisterBtn = $("open-register"),
             userEmailEl = $("user-email"), logoutBtn = $("logout-btn"),
+            purgeFilesBtn = $("purge-files-btn"), deleteAccountBtn = $("delete-account-btn"),
+            compressPdfInput = $("compress-pdf"), pdfPasswordInput = $("pdf-password"),
+            annotateModal = $("annotate-modal"), annotateSubtitle = $("annotate-subtitle"),
+            annotateImg = $("annotate-img"), annotateCanvas = $("annotate-canvas"),
+            annToolDraw = $("ann-tool-draw"), annToolHighlight = $("ann-tool-highlight"),
+            annToolText = $("ann-tool-text"), annClearBtn = $("ann-clear"), annCloseBtn = $("ann-close"),
             authModal = $("auth-modal"), authModalTitle = $("auth-modal-title"),
             authSubtitle = $("auth-subtitle"), authCloseBtn = $("auth-close"),
             authTabLogin = $("auth-tab-login"), authTabRegister = $("auth-tab-register"),
@@ -915,6 +962,50 @@
         render();
       });
 
+      purgeFilesBtn.addEventListener("click", async () => {
+        if (!currentUser || !window.confirm("Purge all your uploaded and merged PDFs immediately?")) return;
+        try {
+          const res = await fetch("/api/files", { method: "DELETE" });
+          if (!res.ok) {
+            setStatus("Could not purge files.", true);
+            return;
+          }
+          items = items.filter((x) => x.state === "queued" && !x.serverOnly);
+          resetResult();
+          setStatus("All personal files purged.");
+          render();
+        } catch {
+          setStatus("Network error while purging files.", true);
+        }
+      });
+
+      deleteAccountBtn.addEventListener("click", async () => {
+        if (!currentUser || !window.confirm("Delete your account and all your files permanently?")) return;
+        try {
+          const res = await fetch("/api/auth/account", { method: "DELETE" });
+          if (!res.ok) {
+            setStatus("Could not delete account.", true);
+            return;
+          }
+          stopRoomPolling();
+          activeRoom = null;
+          lastRoomUploadSig = "";
+          lastSyncedMergedId = null;
+          renderRoomBar();
+          currentUser = null;
+          for (const xhr of activeXhrs.values()) xhr.abort();
+          activeXhrs.clear();
+          items = [];
+          closePreview();
+          resetResult();
+          setStatus("Account deleted.");
+          renderAuth();
+          render();
+        } catch {
+          setStatus("Network error while deleting account.", true);
+        }
+      });
+
       function requeueItems(targets) {
         let changed = false;
         for (const it of targets) {
@@ -1435,6 +1526,8 @@
             const img = document.createElement("img");
             img.src = it._thumbs[pageNum];
             img.alt = `Page ${pageNum}`;
+            const deg = (it.rotations && it.rotations[pageNum]) || 0;
+            if (deg) img.style.transform = `rotate(${deg}deg)`;
             thumb.appendChild(img);
           } else {
             const ph = document.createElement("span");
@@ -1477,6 +1570,32 @@
             };
             moves.appendChild(mkMove("←", `Move page ${pageNum} earlier`, -1, selectedIdx === 0));
             moves.appendChild(mkMove("→", `Move page ${pageNum} later`, 1, selectedIdx === sel.length - 1));
+            const rotBtn = document.createElement("button");
+            rotBtn.type = "button";
+            const curDeg = (it.rotations && it.rotations[pageNum]) || 0;
+            rotBtn.textContent = curDeg ? `${curDeg}°` : "↻";
+            rotBtn.title = `Rotate page ${pageNum}`;
+            rotBtn.setAttribute("aria-label", `Rotate page ${pageNum}`);
+            rotBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              it.rotations = it.rotations || {};
+              it.rotations[pageNum] = (curDeg + 90) % 360;
+              resetResult();
+              renderPreview();
+              render();
+            });
+            moves.appendChild(rotBtn);
+            const annBtn = document.createElement("button");
+            annBtn.type = "button";
+            const annCount = (it.annotations && it.annotations[pageNum] && it.annotations[pageNum].length) || 0;
+            annBtn.textContent = annCount ? `✎${annCount}` : "✎";
+            annBtn.title = `Annotate page ${pageNum}`;
+            annBtn.setAttribute("aria-label", `Annotate page ${pageNum}`);
+            annBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              openAnnotateModal(it, pageNum);
+            });
+            moves.appendChild(annBtn);
             foot.appendChild(moves);
           }
           card.appendChild(foot);
@@ -1554,12 +1673,14 @@
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           if (!authModal.hidden) closeAuthModal();
+          else if (!annotateModal.hidden) closeAnnotateModal();
           else if (!mergedPreviewModal.hidden) closeMergedPreview();
           else if (!previewModal.hidden) closePreview();
         } else if (
           (e.ctrlKey || e.metaKey) &&
           e.key === "Enter" &&
           authModal.hidden &&
+          annotateModal.hidden &&
           previewModal.hidden &&
           mergedPreviewModal.hidden &&
           !mergeBtn.disabled
@@ -1604,11 +1725,145 @@
         resetResult(); renderPreview(); render();
       });
 
+      let annTarget = null;
+      let annTool = "draw";
+      let annDrawing = false;
+      let annStart = null;
+      let annPoints = [];
+
+      function setAnnTool(tool) {
+        annTool = tool;
+        annToolDraw.classList.toggle("primary", tool === "draw");
+        annToolHighlight.classList.toggle("primary", tool === "highlight");
+        annToolText.classList.toggle("primary", tool === "text");
+      }
+      annToolDraw.addEventListener("click", () => setAnnTool("draw"));
+      annToolHighlight.addEventListener("click", () => setAnnTool("highlight"));
+      annToolText.addEventListener("click", () => setAnnTool("text"));
+
+      function redrawAnnotateCanvas() {
+        if (!annTarget) return;
+        const { item, pageNum } = annTarget;
+        const ctx = annotateCanvas.getContext("2d");
+        const w = annotateCanvas.width;
+        const h = annotateCanvas.height;
+        ctx.clearRect(0, 0, w, h);
+        const list = (item.annotations && item.annotations[pageNum]) || [];
+        for (const a of list) {
+          if (a.type === "highlight") {
+            ctx.fillStyle = "rgba(255, 235, 59, 0.4)";
+            ctx.fillRect(a.x * w, a.y * h, a.w * w, a.h * h);
+          } else if (a.type === "draw" && a.points.length >= 2) {
+            ctx.strokeStyle = "#23e87a";
+            ctx.lineWidth = 2.5;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(a.points[0][0] * w, a.points[0][1] * h);
+            for (let i = 1; i < a.points.length; i++) ctx.lineTo(a.points[i][0] * w, a.points[i][1] * h);
+            ctx.stroke();
+          } else if (a.type === "text") {
+            ctx.fillStyle = "rgba(255, 249, 196, 0.92)";
+            ctx.fillRect(a.x * w, Math.max(0, a.y * h - 18), Math.max(90, a.text.length * 7 + 12), 22);
+            ctx.fillStyle = "#010101";
+            ctx.font = "13px sans-serif";
+            ctx.fillText(a.text, a.x * w + 4, Math.max(14, a.y * h - 3));
+          }
+        }
+      }
+
+      function openAnnotateModal(item, pageNum) {
+        annTarget = { item, pageNum };
+        annotateSubtitle.textContent = `${truncateFilename(item.file.name, 40)} · Page ${pageNum}`;
+        annotateImg.src = (item._thumbs && item._thumbs[pageNum]) || "";
+        annotateCanvas.width = annotateImg.naturalWidth || 600;
+        annotateCanvas.height = annotateImg.naturalHeight || 800;
+        setAnnTool("draw");
+        annotateModal.hidden = false;
+        redrawAnnotateCanvas();
+      }
+
+      function closeAnnotateModal() {
+        annotateModal.hidden = true;
+        annTarget = null;
+        annDrawing = false;
+        renderPreview();
+      }
+      annCloseBtn.addEventListener("click", closeAnnotateModal);
+      annClearBtn.addEventListener("click", () => {
+        if (!annTarget) return;
+        if (annTarget.item.annotations) delete annTarget.item.annotations[annTarget.pageNum];
+        resetResult();
+        redrawAnnotateCanvas();
+      });
+
+      function normCanvasPt(e) {
+        const r = annotateCanvas.getBoundingClientRect();
+        return [
+          Math.max(0, Math.min(1, (e.clientX - r.left) / (r.width || 1))),
+          Math.max(0, Math.min(1, (e.clientY - r.top) / (r.height || 1))),
+        ];
+      }
+
+      annotateCanvas.addEventListener("pointerdown", (e) => {
+        if (!annTarget) return;
+        const pt = normCanvasPt(e);
+        if (annTool === "text") {
+          const txt = window.prompt("Enter annotation note:");
+          if (txt && txt.trim()) {
+            annTarget.item.annotations = annTarget.item.annotations || {};
+            annTarget.item.annotations[annTarget.pageNum] = annTarget.item.annotations[annTarget.pageNum] || [];
+            annTarget.item.annotations[annTarget.pageNum].push({ type: "text", x: pt[0], y: pt[1], text: txt.trim().slice(0, 500) });
+            resetResult();
+            redrawAnnotateCanvas();
+          }
+          return;
+        }
+        annDrawing = true;
+        annStart = pt;
+        annPoints = [pt];
+      });
+
+      annotateCanvas.addEventListener("pointermove", (e) => {
+        if (!annDrawing || !annTarget) return;
+        const pt = normCanvasPt(e);
+        if (annTool === "draw") {
+          annPoints.push(pt);
+          redrawAnnotateCanvas();
+          const ctx = annotateCanvas.getContext("2d");
+          ctx.strokeStyle = "#23e87a";
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(annPoints[0][0] * annotateCanvas.width, annPoints[0][1] * annotateCanvas.height);
+          for (let i = 1; i < annPoints.length; i++) ctx.lineTo(annPoints[i][0] * annotateCanvas.width, annPoints[i][1] * annotateCanvas.height);
+          ctx.stroke();
+        }
+      });
+
+      annotateCanvas.addEventListener("pointerup", (e) => {
+        if (!annDrawing || !annTarget) return;
+        annDrawing = false;
+        const pt = normCanvasPt(e);
+        annTarget.item.annotations = annTarget.item.annotations || {};
+        annTarget.item.annotations[annTarget.pageNum] = annTarget.item.annotations[annTarget.pageNum] || [];
+        if (annTool === "draw" && annPoints.length >= 2) {
+          annTarget.item.annotations[annTarget.pageNum].push({ type: "draw", points: annPoints.slice(0, 500) });
+          resetResult();
+        } else if (annTool === "highlight" && annStart) {
+          const x = Math.min(annStart[0], pt[0]);
+          const y = Math.min(annStart[1], pt[1]);
+          const w = Math.max(0.02, Math.abs(pt[0] - annStart[0]));
+          const h = Math.max(0.02, Math.abs(pt[1] - annStart[1]));
+          annTarget.item.annotations[annTarget.pageNum].push({ type: "highlight", x, y, w, h });
+          resetResult();
+        }
+        redrawAnnotateCanvas();
+      });
+
       mergeBtn.addEventListener("click", async () => {
         checkExpirations();
         // Files that failed or expired are skipped; the rest merge in list order.
         const readyItems = items.filter((x) => x.state === "done");
-        const hasCustom = readyItems.some((x) => !isDefaultPages(x));
+        const hasCustom = readyItems.some((x) => !isDefaultPages(x) || (x.rotations && Object.values(x.rotations).some((d) => d)) || (x.annotations && Object.keys(x.annotations).length > 0));
         const totalSelected = readyItems.reduce((sum, x) => sum + (x.selectedPages ? x.selectedPages.length : 0), 0);
         if (totalSelected < 1 || (readyItems.length < 2 && !(readyItems.length === 1 && hasCustom))) {
           setStatus("Select at least 2 PDFs (or customize pages on 1 PDF) to merge.", true);
@@ -1619,9 +1874,18 @@
           return;
         }
         const payload = hasCustom || readyItems.length === 1
-          ? { files: readyItems.map((x) => ({ file_id: x.id, pages: x.selectedPages })) }
+          ? {
+              files: readyItems.map((x) => {
+                const entry = { file_id: x.id, pages: x.selectedPages };
+                if (x.rotations && Object.values(x.rotations).some((d) => d)) entry.rotations = x.rotations;
+                if (x.annotations && Object.keys(x.annotations).length > 0) entry.annotations = x.annotations;
+                return entry;
+              }),
+            }
           : { file_ids: readyItems.map((x) => x.id) };
         if (activeRoom) payload.room_code = activeRoom.code;
+        if (compressPdfInput.checked) payload.compress = true;
+        if (pdfPasswordInput.value) payload.password = pdfPasswordInput.value;
         const outName = outputNameInput.value.trim();
         if (outName) payload.filename = outName;
         merging = true; resetResult(); setStatus("Merging…"); render();

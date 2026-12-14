@@ -386,6 +386,53 @@ class FakeConn:
                 return FakeResult([(row["s3_key"],)], rowcount=1)
             return FakeResult([])
 
+        if norm.startswith("DELETE FROM uploaded_files WHERE user_id=%s AND room_id IS NULL RETURNING s3_key"):
+            uid = params[0]
+            keys = [
+                (k, self.state.uploaded.pop(k)["s3_key"])
+                for k, v in list(self.state.uploaded.items())
+                if v["user_id"] == uid and v.get("room_id") is None
+            ]
+            return FakeResult([(sk,) for _, sk in keys], rowcount=len(keys))
+
+        if norm.startswith("DELETE FROM uploaded_files WHERE user_id=%s RETURNING s3_key"):
+            uid = params[0]
+            keys = [
+                (k, self.state.uploaded.pop(k)["s3_key"])
+                for k, v in list(self.state.uploaded.items())
+                if v["user_id"] == uid
+            ]
+            return FakeResult([(sk,) for _, sk in keys], rowcount=len(keys))
+
+        if norm.startswith("DELETE FROM merged_files WHERE user_id=%s AND room_id IS NULL RETURNING s3_key"):
+            uid = params[0]
+            keys = [
+                (k, self.state.merged.pop(k)["s3_key"])
+                for k, v in list(self.state.merged.items())
+                if v["user_id"] == uid and v.get("room_id") is None
+            ]
+            return FakeResult([(sk,) for _, sk in keys], rowcount=len(keys))
+
+        if norm.startswith("DELETE FROM merged_files WHERE user_id=%s RETURNING s3_key"):
+            uid = params[0]
+            keys = [
+                (k, self.state.merged.pop(k)["s3_key"])
+                for k, v in list(self.state.merged.items())
+                if v["user_id"] == uid
+            ]
+            return FakeResult([(sk,) for _, sk in keys], rowcount=len(keys))
+
+        if norm.startswith("DELETE FROM room_members WHERE user_id=%s"):
+            uid = params[0]
+            for members in self.state.room_members.values():
+                members.discard(uid)
+            return FakeResult([])
+
+        if norm.startswith("DELETE FROM users WHERE id=%s"):
+            uid = params[0]
+            self.state.users.pop(uid, None)
+            return FakeResult([], rowcount=1)
+
         if norm.startswith("SELECT 1 FROM uploaded_files WHERE s3_key=%s LIMIT 1"):
             sk = params[0]
             if any(r["s3_key"] == sk for r in self.state.uploaded.values()):
