@@ -1940,21 +1940,35 @@
         }
       }
 
-      function openAnnotateModal(item, pageNum) {
+      async function openAnnotateModal(item, pageNum) {
         annTarget = { item, pageNum };
         annotateSubtitle.textContent = `${truncateFilename(item.file.name, 40)} · Page ${pageNum}`;
         const thumbSrc = (item._thumbs && item._thumbs[pageNum]) || "";
         annotateImg.onload = () => {
-          annotateCanvas.width = annotateImg.naturalWidth || 600;
-          annotateCanvas.height = annotateImg.naturalHeight || 800;
+          annotateCanvas.width = annotateImg.naturalWidth || 900;
+          annotateCanvas.height = annotateImg.naturalHeight || 1200;
           redrawAnnotateCanvas();
         };
         annotateImg.src = thumbSrc;
-        annotateCanvas.width = annotateImg.naturalWidth || 600;
-        annotateCanvas.height = annotateImg.naturalHeight || 800;
+        annotateCanvas.width = annotateImg.naturalWidth || 900;
+        annotateCanvas.height = annotateImg.naturalHeight || 1200;
         setAnnTool("draw");
         annotateModal.hidden = false;
         redrawAnnotateCanvas();
+
+        try {
+          const [pdfjsLib, bytes] = await Promise.all([loadPdfJs(), getPdfBytes(item)]);
+          if (!annTarget || annTarget.item !== item || annTarget.pageNum !== pageNum) return;
+          const doc = await pdfjsLib.getDocument({ data: bytes }).promise;
+          const page = await doc.getPage(pageNum);
+          const vp = page.getViewport({ scale: 2.0 });
+          const off = document.createElement("canvas");
+          off.width = Math.ceil(vp.width);
+          off.height = Math.ceil(vp.height);
+          await page.render({ canvasContext: off.getContext("2d"), viewport: vp }).promise;
+          if (!annTarget || annTarget.item !== item || annTarget.pageNum !== pageNum) return;
+          annotateImg.src = off.toDataURL("image/png");
+        } catch {}
       }
 
       function closeAnnotateModal() {
@@ -1996,21 +2010,34 @@
         annDrawing = true;
         annStart = pt;
         annPoints = [pt];
+        try { annotateCanvas.setPointerCapture(e.pointerId); } catch {}
       });
 
       annotateCanvas.addEventListener("pointermove", (e) => {
         if (!annDrawing || !annTarget) return;
         const pt = normCanvasPt(e);
+        const ctx = annotateCanvas.getContext("2d");
+        const w = annotateCanvas.width;
+        const h = annotateCanvas.height;
         if (annTool === "draw") {
+          const prev = annPoints[annPoints.length - 1];
           annPoints.push(pt);
-          redrawAnnotateCanvas();
-          const ctx = annotateCanvas.getContext("2d");
           ctx.strokeStyle = "#23e87a";
-          ctx.lineWidth = 2.5;
+          ctx.lineWidth = 3;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
           ctx.beginPath();
-          ctx.moveTo(annPoints[0][0] * annotateCanvas.width, annPoints[0][1] * annotateCanvas.height);
-          for (let i = 1; i < annPoints.length; i++) ctx.lineTo(annPoints[i][0] * annotateCanvas.width, annPoints[i][1] * annotateCanvas.height);
+          ctx.moveTo(prev[0] * w, prev[1] * h);
+          ctx.lineTo(pt[0] * w, pt[1] * h);
           ctx.stroke();
+        } else if (annTool === "highlight" && annStart) {
+          redrawAnnotateCanvas();
+          const x = Math.min(annStart[0], pt[0]) * w;
+          const y = Math.min(annStart[1], pt[1]) * h;
+          const rw = Math.abs(pt[0] - annStart[0]) * w;
+          const rh = Math.abs(pt[1] - annStart[1]) * h;
+          ctx.fillStyle = "rgba(255, 235, 59, 0.4)";
+          ctx.fillRect(x, y, rw, rh);
         }
       });
 
