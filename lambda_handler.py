@@ -12,6 +12,6 @@ def cleanup_handler(event, context):
 def http_handler(event, context):
     """API Gateway HTTP API / Function URL WSGI entrypoint."""
     otter_app.load_aws_secrets()
-    import apigw_wsgi
+    import apig_wsgi
 
-    return apigw_wsgi.make_lambda_handler(otter_app.app)(event, context)
+    return apig_wsgi.make_lambda_handler(otter_app.app)(event, context)
