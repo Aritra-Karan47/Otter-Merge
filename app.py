@@ -43,11 +43,11 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "")
 LAYERBASE_URL = os.environ.get("LAYERBASE_URL", "")
 CRON_SECRET = os.environ.get("CRON_SECRET", "")
 
-AWS_ENDPOINT_URL_S3 = os.environ.get("AWS_ENDPOINT_URL_S3", "")
-AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID", "")
-AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY", "")
-AWS_REGION = os.environ.get("AWS_REGION", "")
-AWS_BUCKET = os.environ.get("AWS_BUCKET", "")
+AWS_ENDPOINT_URL_S3 = os.environ.get("S3_ENDPOINT_URL") or os.environ.get("AWS_ENDPOINT_URL_S3", "")
+AWS_ACCESS_KEY_ID = os.environ.get("S3_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID", "")
+AWS_SECRET_ACCESS_KEY = os.environ.get("S3_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_ACCESS_KEY", "")
+AWS_REGION = os.environ.get("S3_REGION") or os.environ.get("AWS_REGION", "")
+AWS_BUCKET = os.environ.get("S3_BUCKET") or os.environ.get("AWS_BUCKET", "")
 
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024  # per-file cap (Vercel body limit is 4.5MB)
 MAX_REQUEST_BYTES = int(4.4 * 1024 * 1024)  # hard cap incl. multipart overhead
@@ -215,7 +215,18 @@ def load_aws_secrets():
         resp = sm.get_secret_value(SecretId=AWS_SECRETS_ARN)
         secret_str = resp.get("SecretString") or "{}"
         data = json.loads(secret_str)
-        for key in ("DATABASE_URL", "LAYERBASE_URL", "CRON_SECRET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        for key in (
+            "DATABASE_URL",
+            "LAYERBASE_URL",
+            "CRON_SECRET",
+            "S3_ACCESS_KEY_ID",
+            "S3_SECRET_ACCESS_KEY",
+            "S3_ENDPOINT_URL",
+            "S3_REGION",
+            "S3_BUCKET",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+        ):
             if key in data and not os.environ.get(key):
                 os.environ[key] = str(data[key])
                 globals()[key] = str(data[key])
