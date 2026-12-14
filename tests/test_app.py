@@ -433,6 +433,17 @@ class FakeConn:
             self.state.users.pop(uid, None)
             return FakeResult([], rowcount=1)
 
+        if norm.startswith("SELECT id::text FROM users WHERE email=%s"):
+            email = params[0]
+            uid = next((k for k, v in self.state.users.items() if v["email"] == email), None)
+            return FakeResult([(uid,)] if uid else [])
+
+        if norm.startswith("UPDATE users SET password_hash=%s WHERE id=%s"):
+            pw_hash, uid = params
+            if uid in self.state.users:
+                self.state.users[uid]["password_hash"] = pw_hash
+            return FakeResult([], rowcount=1)
+
         if norm.startswith("SELECT 1 FROM uploaded_files WHERE s3_key=%s LIMIT 1"):
             sk = params[0]
             if any(r["s3_key"] == sk for r in self.state.uploaded.values()):
