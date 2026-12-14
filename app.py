@@ -29,6 +29,8 @@ from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, make_response, redirect, render_template, request
 from pypdf import PdfReader, PdfWriter
+from pypdf.annotations import FreeText, Highlight, PolyLine
+from pypdf.generic import ArrayObject, FloatObject
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -679,6 +681,45 @@ def auth_logout():
     return resp
 
 
+@app.delete("/api/auth/account")
+@require_auth
+def auth_delete_account():
+    rate_limit("auth", by_user=True)
+    ensure_schema()
+
+    s3_keys = []
+    with db() as conn:
+        up_rows = conn.execute(
+            "DELETE FROM uploaded_files WHERE user_id=%s RETURNING s3_key",
+            (g.user_id,),
+        ).fetchall()
+        mg_rows = conn.execute(
+            "DELETE FROM merged_files WHERE user_id=%s RETURNING s3_key",
+            (g.user_id,),
+        ).fetchall()
+        s3_keys.extend(r[0] for r in up_rows if r[0])
+        s3_keys.extend(r[0] for r in mg_rows if r[0])
+        conn.execute("DELETE FROM room_members WHERE user_id=%s", (g.user_id,))
+        conn.execute("DELETE FROM users WHERE id=%s", (g.user_id,))
+
+    if s3_keys:
+        try:
+            s3_delete_keys(s3_keys)
+        except Exception as e:
+            emit(request_id=g.request_id, level="warn", msg="account s3 cleanup failed", error=repr(e))
+
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if token:
+        try:
+            cache().delete(f"sess:{token}")
+        except (redis.RedisError, ApiError) as e:
+            emit(request_id=g.request_id, level="warn", msg="account session delete failed", error=repr(e))
+
+    resp = make_response(jsonify({"ok": True}), 200)
+    _clear_session_cookie(resp)
+    return resp
+
+
 @app.get("/api/auth/me")
 def auth_me():
     sess = _load_session_from_cookie()
@@ -905,6 +946,34 @@ def reorder_room_files(code):
     return jsonify({"ok": True, "order": norm_ids})
 
 
+@app.delete("/api/files")
+@require_auth
+def purge_files():
+    rate_limit("delete", by_user=True)
+    ensure_schema()
+
+    s3_keys = []
+    with db() as conn:
+        up_rows = conn.execute(
+            "DELETE FROM uploaded_files WHERE user_id=%s AND room_id IS NULL RETURNING s3_key",
+            (g.user_id,),
+        ).fetchall()
+        mg_rows = conn.execute(
+            "DELETE FROM merged_files WHERE user_id=%s AND room_id IS NULL RETURNING s3_key",
+            (g.user_id,),
+        ).fetchall()
+        s3_keys.extend(r[0] for r in up_rows if r[0])
+        s3_keys.extend(r[0] for r in mg_rows if r[0])
+
+    if s3_keys:
+        try:
+            s3_delete_keys(s3_keys)
+        except Exception as e:
+            emit(request_id=g.request_id, level="warn", msg="purge s3 cleanup failed", error=repr(e))
+
+    return jsonify({"deleted_uploads": len(up_rows), "deleted_merged": len(mg_rows)}), 200
+
+
 @app.get("/api/files")
 @require_auth
 def list_files():
@@ -1114,8 +1183,125 @@ def delete_upload(file_id):
     return jsonify({"deleted": True, "file_id": norm_id})
 
 
+def _validate_rotations(raw):
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ApiError(400, "'rotations' must be an object mapping page numbers to degrees.")
+    out = {}
+    for k, v in raw.items():
+        if not str(k).isdigit() or int(k) < 1:
+            raise ApiError(400, "'rotations' keys must be positive page numbers.")
+        if isinstance(v, bool) or v not in (0, 90, 180, 270):
+            raise ApiError(400, "Rotation angle must be 0, 90, 180, or 270.")
+        if v:
+            out[int(k)] = v
+    return out
+
+
+def _validate_coord(val, name):
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not (0.0 <= float(val) <= 1.0):
+        raise ApiError(400, f"Annotation '{name}' must be a number between 0 and 1.")
+    return float(val)
+
+
+def _validate_annotations(raw):
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ApiError(400, "'annotations' must be an object mapping page numbers to lists.")
+    out = {}
+    for k, items in raw.items():
+        if not str(k).isdigit() or int(k) < 1:
+            raise ApiError(400, "'annotations' keys must be positive page numbers.")
+        if not isinstance(items, list) or len(items) > 50:
+            raise ApiError(400, "Each page can have at most 50 annotations.")
+        cleaned = []
+        for ann in items:
+            if not isinstance(ann, dict):
+                raise ApiError(400, "Each annotation must be an object.")
+            atype = ann.get("type")
+            if atype == "text":
+                text = ann.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > 500:
+                    raise ApiError(400, "Text annotation must be 1 to 500 characters.")
+                x = _validate_coord(ann.get("x"), "x")
+                y = _validate_coord(ann.get("y"), "y")
+                cleaned.append({"type": "text", "x": x, "y": y, "text": text.strip()})
+            elif atype == "highlight":
+                x = _validate_coord(ann.get("x"), "x")
+                y = _validate_coord(ann.get("y"), "y")
+                w = _validate_coord(ann.get("w"), "w")
+                h = _validate_coord(ann.get("h"), "h")
+                cleaned.append({"type": "highlight", "x": x, "y": y, "w": max(0.01, w), "h": max(0.01, h)})
+            elif atype == "draw":
+                pts = ann.get("points")
+                if not isinstance(pts, list) or len(pts) < 2 or len(pts) > 500:
+                    raise ApiError(400, "Draw annotation 'points' must contain 2 to 500 points.")
+                norm_pts = []
+                for pt in pts:
+                    if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                        raise ApiError(400, "Each draw point must be [x, y].")
+                    norm_pts.append([_validate_coord(pt[0], "x"), _validate_coord(pt[1], "y")])
+                cleaned.append({"type": "draw", "points": norm_pts})
+            else:
+                raise ApiError(400, "Unsupported annotation type.")
+        if cleaned:
+            out[int(k)] = cleaned
+    return out
+
+
+def _apply_page_annotations(writer, page_idx, page_obj, anns):
+    if not anns:
+        return
+    box = page_obj.mediabox
+    pw = float(box.width)
+    ph = float(box.height)
+    for ann in anns:
+        atype = ann["type"]
+        if atype == "text":
+            px = pw * ann["x"]
+            py = ph * (1.0 - ann["y"])
+            x2 = min(pw, px + max(120.0, pw * 0.25))
+            y1 = max(0.0, py - 28.0)
+            writer.add_annotation(
+                page_number=page_idx,
+                annotation=FreeText(
+                    text=ann["text"],
+                    rect=(px, y1, x2, py),
+                    font_size="12pt",
+                    border_color=None,
+                    background_color="fff9c4",
+                ),
+            )
+        elif atype == "highlight":
+            x1 = pw * ann["x"]
+            x2 = min(pw, pw * (ann["x"] + ann["w"]))
+            y2 = ph * (1.0 - ann["y"])
+            y1 = max(0.0, ph * (1.0 - (ann["y"] + ann["h"])))
+            quad = ArrayObject(
+                [
+                    FloatObject(x1),
+                    FloatObject(y2),
+                    FloatObject(x2),
+                    FloatObject(y2),
+                    FloatObject(x1),
+                    FloatObject(y1),
+                    FloatObject(x2),
+                    FloatObject(y1),
+                ]
+            )
+            writer.add_annotation(
+                page_number=page_idx,
+                annotation=Highlight(rect=(x1, y1, x2, y2), quad_points=quad, highlight_color="ffeb3b"),
+            )
+        elif atype == "draw":
+            verts = [(pw * pt[0], ph * (1.0 - pt[1])) for pt in ann["points"]]
+            writer.add_annotation(page_number=page_idx, annotation=PolyLine(vertices=verts))
+
+
 def _parse_merge_request(body):
-    """Return (entries, source_hash, is_structured, custom_filename)."""
+    """Return (entries, source_hash, is_structured, custom_filename, options)."""
     raw_fn = body.get("filename")
     custom_filename = None
     if raw_fn is not None:
@@ -1124,6 +1310,25 @@ def _parse_merge_request(body):
         if raw_fn.strip():
             custom_filename = clean_merged_filename(raw_fn)
     fn_suffix = f"|fn:{custom_filename}" if custom_filename else ""
+
+    compress = body.get("compress", False)
+    if not isinstance(compress, bool):
+        raise ApiError(400, "'compress' must be a boolean.")
+
+    password = body.get("password")
+    if password is not None:
+        if not isinstance(password, str):
+            raise ApiError(400, "'password' must be a string.")
+        if len(password) > 128:
+            raise ApiError(400, "'password' must be at most 128 characters.")
+        if not password:
+            password = None
+
+    opt_suffix = "|cmp:1" if compress else ""
+    if password:
+        pw_digest = hashlib.sha256(password.encode("utf-8")).hexdigest()[:16]
+        opt_suffix += f"|pw:{pw_digest}"
+    options = {"compress": compress, "password": password}
 
     if "files" in body:
         raw = body.get("files")
@@ -1149,10 +1354,23 @@ def _parse_merge_request(body):
                 total_sel += len(pages)
                 if total_sel > MAX_MERGE_TOTAL_PAGES:
                     raise ApiError(413, f"Combined page count exceeds the {MAX_MERGE_TOTAL_PAGES}-page limit.")
-            entries.append((fid, pages))
-        spec = json.dumps([[fid, pages] for fid, pages in entries], separators=(",", ":"))
-        source_hash = hashlib.sha256(f"v2:{spec}{fn_suffix}".encode()).hexdigest()
-        return entries, source_hash, True, custom_filename
+            rotations = _validate_rotations(item.get("rotations"))
+            annotations = _validate_annotations(item.get("annotations"))
+            entries.append((fid, pages, rotations, annotations))
+        spec = json.dumps(
+            [
+                [
+                    fid,
+                    pages,
+                    sorted(rotations.items()) if rotations else None,
+                    sorted(annotations.items()) if annotations else None,
+                ]
+                for fid, pages, rotations, annotations in entries
+            ],
+            separators=(",", ":"),
+        )
+        source_hash = hashlib.sha256(f"v2:{spec}{fn_suffix}{opt_suffix}".encode()).hexdigest()
+        return entries, source_hash, True, custom_filename, options
 
     ids = body.get("file_ids")
     if not isinstance(ids, list) or not all(isinstance(i, str) and UUID_RE.match(i) for i in ids):
@@ -1160,9 +1378,9 @@ def _parse_merge_request(body):
     ids = [str(uuid.UUID(i)) for i in ids]  # normalise for stable hashing
     if not (MIN_FILES_PER_MERGE <= len(ids) <= MAX_FILES_PER_MERGE):
         raise ApiError(400, f"Provide between {MIN_FILES_PER_MERGE} and {MAX_FILES_PER_MERGE} files.")
-    entries = [(fid, None) for fid in ids]
-    source_hash = hashlib.sha256((",".join(ids) + fn_suffix).encode()).hexdigest()
-    return entries, source_hash, False, custom_filename
+    entries = [(fid, None, {}, {}) for fid in ids]
+    source_hash = hashlib.sha256((",".join(ids) + fn_suffix + opt_suffix).encode()).hexdigest()
+    return entries, source_hash, False, custom_filename, options
 
 
 @app.post("/api/merge")
@@ -1172,7 +1390,7 @@ def merge():
     ensure_schema()
 
     body = request.get_json(silent=True) or {}
-    entries, source_hash, is_structured, custom_filename = _parse_merge_request(body)
+    entries, source_hash, is_structured, custom_filename, merge_opts = _parse_merge_request(body)
     raw_room_code = body.get("room_code")
     if raw_room_code is not None and not isinstance(raw_room_code, str):
         raise ApiError(400, "'room_code' must be a string.")
@@ -1182,7 +1400,7 @@ def merge():
         with db() as conn:
             room = _require_room_member(conn, raw_room_code.strip(), g.user_id)
 
-    ids = [fid for fid, _ in entries]
+    ids = [fid for fid, *_ in entries]
     g.file_count = len(ids)
     cache_key = f"merge:room:{room['id']}:{source_hash}" if room else f"merge:{g.user_id}:{source_hash}"
     r = None
@@ -1292,7 +1510,7 @@ def merge():
                 if sum(sizes[i] for i in size_ids) > MAX_MERGE_TOTAL_BYTES:
                     raise ApiError(413, "Combined size exceeds the 25MB limit.")
                 total_selected_pages = 0
-                for uid, sel_pages in entries:
+                for uid, sel_pages, rots, anns in entries:
                     max_p = page_counts[uid]
                     if sel_pages is None:
                         eff = list(range(1, max_p + 1))
@@ -1302,7 +1520,7 @@ def merge():
                             raise ApiError(400, f"Page {bad} is out of range (PDF has {max_p} pages).")
                         eff = sel_pages
                     total_selected_pages += len(eff)
-                    resolved_entries.append((uid, eff))
+                    resolved_entries.append((uid, eff, rots, anns))
                 if total_selected_pages > MAX_MERGE_TOTAL_PAGES:
                     raise ApiError(413, f"Combined page count exceeds the {MAX_MERGE_TOTAL_PAGES}-page limit.")
                 if row:
@@ -1334,16 +1552,34 @@ def merge():
         readers = {}
         pages = 0
         try:
-            for uid, eff in resolved_entries:
+            for uid, eff, rots, anns in resolved_entries:
                 reader = readers.get(uid)
                 if reader is None:
                     reader = PdfReader(io.BytesIO(blobs[uid]), strict=False)
                     readers[uid] = reader
-                if len(eff) == len(reader.pages) and eff == list(range(1, len(reader.pages) + 1)):
+                if (
+                    not rots
+                    and not anns
+                    and len(eff) == len(reader.pages)
+                    and eff == list(range(1, len(reader.pages) + 1))
+                ):
                     writer.append(reader)
-                else:
+                elif not rots and not anns:
                     writer.append(reader, pages=[p - 1 for p in eff])
+                else:
+                    for p_num in eff:
+                        writer.add_page(reader.pages[p_num - 1])
+                        page_idx = len(writer.pages) - 1
+                        deg = rots.get(p_num, 0)
+                        if deg:
+                            writer.pages[page_idx].rotate(deg)
+                        _apply_page_annotations(writer, page_idx, writer.pages[page_idx], anns.get(p_num))
                 pages += len(eff)
+            if merge_opts["compress"]:
+                for pg in writer.pages:
+                    pg.compress_content_streams()
+            if merge_opts["password"]:
+                writer.encrypt(merge_opts["password"])
             out = io.BytesIO()
             writer.write(out)
         except Exception as e:
